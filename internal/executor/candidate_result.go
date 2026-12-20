@@ -47,32 +47,37 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 		}
 	}
 	// Schedule a durable retry backoff before invoking failure policy when eligible.
-	if out.err != nil && retry.MaxAttempts > 1 && isRetryable(retry, out.err) {
-		if out.ref.isJoin {
-			if lg, _, ok := l.group(out.ref.id, out.ref.slot); ok && lg.group.Attempt+1 < retry.MaxAttempts {
-				if l.header.NextID == math.MaxUint64 {
-					return commitCandidate[S]{}, ErrExecutionLimit
+	if out.err != nil && retry.MaxAttempts > 1 {
+		retryable, filterPanic := isRetryable(retry, node, id, out.err)
+		if filterPanic != nil {
+			out.err = filterPanic
+		} else if retryable {
+			if out.ref.isJoin {
+				if lg, _, ok := l.group(out.ref.id, out.ref.slot); ok && lg.group.Attempt < retry.MaxAttempts-1 {
+					if l.header.NextID == math.MaxUint64 {
+						return commitCandidate[S]{}, ErrExecutionLimit
+					}
+					h := l.header.Clone()
+					g := lg.group
+					g.Attempt++
+					g.CallID = model.AllocID(&h.NextID, "c")
+					g.WakeAt = time.Now().UTC().Add(retryDelay(retry, g.Attempt))
+					return commitCandidate[S]{Change: Change[S]{Header: h, UpsertGroups: []ActivationGroup{g}}}, nil
 				}
-				h := l.header.Clone()
-				g := lg.group
-				g.Attempt++
-				g.CallID = model.AllocID(&h.NextID, "c")
-				g.WakeAt = time.Now().UTC().Add(retryDelay(retry, g.Attempt))
-				return commitCandidate[S]{Change: Change[S]{Header: h, UpsertGroups: []ActivationGroup{g}}}, nil
-			}
-		} else {
-			if inv, _, ok := l.invocation(out.ref.id, out.ref.slot); ok && inv.Status != InvocationWaiting && inv.Attempt+1 < retry.MaxAttempts {
-				if l.header.NextID == math.MaxUint64 {
-					return commitCandidate[S]{}, ErrExecutionLimit
+			} else {
+				if inv, _, ok := l.invocation(out.ref.id, out.ref.slot); ok && inv.Status != InvocationWaiting && inv.Attempt < retry.MaxAttempts-1 {
+					if l.header.NextID == math.MaxUint64 {
+						return commitCandidate[S]{}, ErrExecutionLimit
+					}
+					h := l.header.Clone()
+					updated := *inv
+					updated.Attempt++
+					updated.CallID = model.AllocID(&h.NextID, "c")
+					updated.Status = InvocationSleeping
+					updated.WakeAt = time.Now().UTC().Add(retryDelay(retry, updated.Attempt))
+					updated.Continuation = ""
+					return commitCandidate[S]{Change: Change[S]{Header: h, UpsertInvocations: []Invocation[S]{updated}}}, nil
 				}
-				h := l.header.Clone()
-				updated := *inv
-				updated.Attempt++
-				updated.CallID = model.AllocID(&h.NextID, "c")
-				updated.Status = InvocationSleeping
-				updated.WakeAt = time.Now().UTC().Add(retryDelay(retry, updated.Attempt))
-				updated.Continuation = ""
-				return commitCandidate[S]{Change: Change[S]{Header: h, UpsertInvocations: []Invocation[S]{updated}}}, nil
 			}
 		}
 	}

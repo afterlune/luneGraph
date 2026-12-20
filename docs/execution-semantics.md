@@ -153,11 +153,15 @@ events (`Event.StreamKind`, `Event.StreamPayload`) to the active `Observer`.
 It is a zero-allocation no-op when `Observer` is nil.
 
 `Config.Migrate` upgrades checkpoints before validation in `Recover`, `Resume`,
-and `Fork`. Executors clone the input checkpoint before invoking `Migrate` so
-in-place edits cannot mutate caller-owned slices or states. In durable
-`Recover`/`Resume`, when migration changes a non-terminal checkpoint (including
-rebinding `DefinitionID`), the runtime commits the migrated position atomically
-as `Revision+1` via `Change.ExpectedDefinitionID` before running callbacks.
+and `Fork`, returning `(migrated, changed, err)`. Executors clone the input
+checkpoint before invoking `Migrate` so in-place edits cannot mutate
+caller-owned slices or states. When `changed` is `false`, the original
+checkpoint is validated and reused without persisting a new revision (avoiding
+spurious writes for states containing non-comparable values such as functions).
+In durable `Recover`/`Resume`, when `changed` is `true` for a non-terminal
+checkpoint (including rebinding `DefinitionID`), the runtime commits the
+migrated position atomically as `Revision+1` via `Change.ExpectedDefinitionID`
+before running callbacks.
 `Options.Locker` optionally serializes `Start`, `Recover`,
 `Resume`, and `Advance` per `runID`; release is always called with a
 non-canceled context.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -81,6 +82,55 @@ type Store[S any] struct {
 	closed bool
 }
 
+func canonicalStorePath(path string) (string, string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", "", fmt.Errorf("store path: %w", err)
+	}
+	parentDir := filepath.Dir(abs)
+	parent, err := os.Stat(parentDir)
+	if err != nil {
+		return "", "", fmt.Errorf("store parent: %w", err)
+	}
+	if !parent.IsDir() {
+		return "", "", errors.New("store parent is not a directory")
+	}
+	realParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return "", "", fmt.Errorf("store parent: %w", err)
+	}
+	canonical := filepath.Join(realParent, filepath.Base(abs))
+	info, lstatErr := os.Lstat(canonical)
+	if lstatErr == nil {
+		if resolved, symErr := filepath.EvalSymlinks(canonical); symErr == nil {
+			canonical = resolved
+		} else if info.Mode()&os.ModeSymlink != 0 {
+			target, readErr := os.Readlink(canonical)
+			if readErr != nil {
+				return "", "", fmt.Errorf("store path: %w", readErr)
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(realParent, target)
+			}
+			targetParent, tpErr := filepath.EvalSymlinks(filepath.Dir(target))
+			if tpErr != nil {
+				return "", "", fmt.Errorf("store path: %w", tpErr)
+			}
+			canonical = filepath.Join(targetParent, filepath.Base(target))
+		} else {
+			return "", "", fmt.Errorf("store path: %w", symErr)
+		}
+	} else if !errors.Is(lstatErr, os.ErrNotExist) {
+		return "", "", fmt.Errorf("store path: %w", lstatErr)
+	}
+	canonical = filepath.Clean(canonical)
+	entryKey := canonical
+	if runtime.GOOS == "windows" {
+		entryKey = strings.ToLower(entryKey)
+	}
+	return canonical, entryKey, nil
+}
+
 // Open opens or creates a local checkpoint file. Its parent directory must
 // already exist. Close the returned Store when it is no longer needed.
 func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S]) (*Store[S], error) {
@@ -93,18 +143,11 @@ func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S
 	if strings.TrimSpace(path) == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
 		return nil, errors.New("store path must name a local file")
 	}
-	abs, err := filepath.Abs(path)
+	abs, entryKey, err := canonicalStorePath(path)
 	if err != nil {
-		return nil, fmt.Errorf("store path: %w", err)
+		return nil, err
 	}
-	parent, err := os.Stat(filepath.Dir(abs))
-	if err != nil {
-		return nil, fmt.Errorf("store parent: %w", err)
-	}
-	if !parent.IsDir() {
-		return nil, errors.New("store parent is not a directory")
-	}
-	entry := getPathEntry(abs)
+	entry := getPathEntry(entryKey)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	raw, err := os.ReadFile(abs)

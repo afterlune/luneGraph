@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	graph "github.com/afterlune/luneGraph"
@@ -189,6 +191,77 @@ func TestOpenReopenAndEdgeCases(t *testing.T) {
 	if _, err := badDecode.Load(ctx, "term"); !errors.Is(err, codecErr) {
 		t.Fatalf("Load final decode err = %v", err)
 	}
+}
+
+func TestStorePathAliasesShareLockAndCache(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "runs.json")
+
+	makeCP := func(runID string) graph.Checkpoint[int] {
+		return graph.Checkpoint[int]{
+			FormatVersion: graph.CheckpointFormatVersion,
+			RunID:         runID,
+			DefinitionID:  "alias-v1",
+			Revision:      1,
+			NextID:        3,
+			Invocations:   []graph.Invocation[int]{{ID: "i1", CallID: "c2", Node: "n", State: 1, Status: graph.InvocationReady}},
+		}
+	}
+
+	assertShared := func(t *testing.T, pathA, pathB string) {
+		t.Helper()
+		a, err := filestore.Open(ctx, pathA, checkpoint.JSON[int]{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		b, err := filestore.Open(ctx, pathB, checkpoint.JSON[int]{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+
+		if err := a.Create(ctx, makeCP("run-a")); err != nil {
+			t.Fatalf("create run-a: %v", err)
+		}
+		if err := b.Create(ctx, makeCP("run-b")); err != nil {
+			t.Fatalf("create run-b: %v", err)
+		}
+		if _, err := a.Load(ctx, "run-b"); err != nil {
+			t.Fatalf("handle A missing run-b: %v", err)
+		}
+		if _, err := b.Load(ctx, "run-a"); err != nil {
+			t.Fatalf("handle B missing run-a: %v", err)
+		}
+		reopened, err := filestore.Open(ctx, pathA, checkpoint.JSON[int]{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		if _, err := reopened.Load(ctx, "run-a"); err != nil {
+			t.Fatalf("reopened missing run-a: %v", err)
+		}
+		if _, err := reopened.Load(ctx, "run-b"); err != nil {
+			t.Fatalf("reopened missing run-b: %v", err)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Run("windows_case_alias", func(t *testing.T) {
+			assertShared(t, basePath, filepath.Join(dir, strings.ToUpper("runs.json")))
+		})
+	}
+
+	t.Run("symlink_alias", func(t *testing.T) {
+		linkDir := t.TempDir()
+		realPath := filepath.Join(linkDir, "real.json")
+		linkPath := filepath.Join(linkDir, "link.json")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		assertShared(t, realPath, linkPath)
+	})
 }
 
 type failingCodec struct {

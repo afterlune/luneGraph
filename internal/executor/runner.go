@@ -190,26 +190,45 @@ func (r *Runner[S]) Fork(ctx context.Context, newRunID string, source Checkpoint
 		if err := ctx.Err(); err != nil {
 			return Checkpoint[S]{}, err
 		}
-		var err error
-		forked, err = source.Clone(r.clone)
+		candidate, err := source.Clone(r.clone)
 		if err != nil {
 			return Checkpoint[S]{}, fmt.Errorf("clone forked checkpoint: %w", err)
 		}
-		forked, err = r.migrateCheckpoint(forked)
+		migrated, changed, err := r.migrateCheckpoint(candidate)
 		if err != nil {
 			return Checkpoint[S]{}, err
 		}
-		if err := r.validateCheckpoint(forked); err != nil {
-			return Checkpoint[S]{}, err
-		}
-		if forked.Completed {
-			return Checkpoint[S]{}, ErrRunCompleted
-		}
-		if newRunID == forked.RunID || newRunID == source.RunID {
-			return Checkpoint[S]{}, errors.New("fork run ID must differ from source run ID")
-		}
-		if err := ctx.Err(); err != nil {
-			return Checkpoint[S]{}, err
+		if !changed {
+			if err := r.validateCheckpoint(source); err != nil {
+				return Checkpoint[S]{}, err
+			}
+			if source.Completed {
+				return Checkpoint[S]{}, ErrRunCompleted
+			}
+			if newRunID == source.RunID {
+				return Checkpoint[S]{}, errors.New("fork run ID must differ from source run ID")
+			}
+			if err := ctx.Err(); err != nil {
+				return Checkpoint[S]{}, err
+			}
+			forked, err = source.Clone(r.clone)
+			if err != nil {
+				return Checkpoint[S]{}, fmt.Errorf("clone forked checkpoint: %w", err)
+			}
+		} else {
+			if err := r.validateCheckpoint(migrated); err != nil {
+				return Checkpoint[S]{}, err
+			}
+			if migrated.Completed {
+				return Checkpoint[S]{}, ErrRunCompleted
+			}
+			if newRunID == migrated.RunID || newRunID == source.RunID {
+				return Checkpoint[S]{}, errors.New("fork run ID must differ from source run ID")
+			}
+			if err := ctx.Err(); err != nil {
+				return Checkpoint[S]{}, err
+			}
+			forked = migrated
 		}
 	} else {
 		if err := r.validateCheckpoint(source); err != nil {

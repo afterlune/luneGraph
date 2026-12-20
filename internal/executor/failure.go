@@ -5,22 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/debug"
 	"slices"
 	"time"
 )
 
-func isRetryable(policy RetryPolicy, err error) bool {
+func isRetryable(policy RetryPolicy, node, id string, err error) (retryable bool, panicErr error) {
 	if err == nil || errors.Is(err, context.Canceled) {
-		return false
+		return false, nil
 	}
 	var trErr *TransitionError
 	if errors.As(err, &trErr) {
-		return false
+		return false, nil
 	}
-	if policy.Retryable != nil {
-		return policy.Retryable(err)
+	if policy.Retryable == nil {
+		return true, nil
 	}
-	return true
+	defer func() {
+		if value := recover(); value != nil {
+			retryable = false
+			panicErr = &PanicError{Callback: "retryable " + node, InvocationID: id, Value: value, Stack: debug.Stack()}
+		}
+	}()
+	return policy.Retryable(err), nil
 }
 
 func retryDelay(policy RetryPolicy, attempt int) time.Duration {

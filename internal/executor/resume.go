@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
 	"runtime/debug"
 
 	"github.com/afterlune/luneGraph/internal/model"
@@ -59,9 +58,15 @@ func (r *Runner[S]) migrateAndPersist(ctx context.Context, before Checkpoint[S],
 	if err != nil {
 		return before, fmt.Errorf("clone checkpoint for migration: %w", err)
 	}
-	migrated, err := r.migrateCheckpoint(candidate)
+	migrated, changed, err := r.migrateCheckpoint(candidate)
 	if err != nil {
 		return before, err
+	}
+	if !changed {
+		if err := r.validateCheckpoint(before); err != nil {
+			return before, err
+		}
+		return before, nil
 	}
 	if migrated.RunID != before.RunID {
 		return before, invalidCheckpoint("migration cannot change run ID")
@@ -72,7 +77,7 @@ func (r *Runner[S]) migrateAndPersist(ctx context.Context, before Checkpoint[S],
 	if err := r.validateCheckpoint(migrated); err != nil {
 		return before, err
 	}
-	if store != nil && !before.Completed && !reflect.DeepEqual(before, migrated) {
+	if store != nil && !before.Completed {
 		if before.Revision == math.MaxUint64 {
 			return before, ErrExecutionLimit
 		}
@@ -85,13 +90,14 @@ func (r *Runner[S]) migrateAndPersist(ctx context.Context, before Checkpoint[S],
 	return migrated, nil
 }
 
-func (r *Runner[S]) migrateCheckpoint(cp Checkpoint[S]) (out Checkpoint[S], err error) {
+func (r *Runner[S]) migrateCheckpoint(cp Checkpoint[S]) (out Checkpoint[S], changed bool, err error) {
 	if r.migrate == nil {
-		return cp, nil
+		return cp, false, nil
 	}
 	defer func() {
 		if value := recover(); value != nil {
 			out = Checkpoint[S]{}
+			changed = false
 			err = &PanicError{Callback: "migrate", Value: value, Stack: debug.Stack()}
 		}
 	}()
@@ -174,20 +180,36 @@ func (r *Runner[S]) Resume(ctx context.Context, checkpoint Checkpoint[S], inputs
 			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 			return nil, result, errors.Join(fmt.Errorf("clone resume checkpoint: %w", cloneErr), resultErr)
 		}
-		migrated, migrateErr := r.migrateCheckpoint(cloned)
+		migrated, changed, migrateErr := r.migrateCheckpoint(cloned)
 		if migrateErr != nil {
 			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 			return nil, result, errors.Join(migrateErr, resultErr)
 		}
-		if valErr := r.validateCheckpoint(migrated); valErr != nil {
-			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
-			return nil, result, errors.Join(valErr, resultErr)
+		if !changed {
+			if valErr := r.validateCheckpoint(checkpoint); valErr != nil {
+				result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+				return nil, result, errors.Join(valErr, resultErr)
+			}
+			if checkpoint.Completed {
+				result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+				return nil, result, errors.Join(ErrRunCompleted, resultErr)
+			}
+			owned, err = checkpoint.Clone(r.clone)
+			if err != nil {
+				result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+				return nil, result, errors.Join(fmt.Errorf("clone resume checkpoint: %w", err), resultErr)
+			}
+		} else {
+			if valErr := r.validateCheckpoint(migrated); valErr != nil {
+				result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+				return nil, result, errors.Join(valErr, resultErr)
+			}
+			if migrated.Completed {
+				result, resultErr := r.resultFromCheckpoint(migrated, StatusFailed)
+				return nil, result, errors.Join(ErrRunCompleted, resultErr)
+			}
+			owned = migrated
 		}
-		if migrated.Completed {
-			result, resultErr := r.resultFromCheckpoint(migrated, StatusFailed)
-			return nil, result, errors.Join(ErrRunCompleted, resultErr)
-		}
-		owned = migrated
 	} else {
 		if valErr := r.validateCheckpoint(checkpoint); valErr != nil {
 			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)

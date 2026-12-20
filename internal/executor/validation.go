@@ -3,6 +3,7 @@ package executor
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -85,8 +86,8 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 		if inv.BranchIndex < 0 || (inv.GroupID == "" && inv.BranchIndex != 0) {
 			return invalidCheckpoint("invocation %q has invalid branch index", inv.ID)
 		}
-		if inv.Attempt < 0 {
-			return invalidCheckpoint("invocation %q has negative attempt", inv.ID)
+		if inv.Attempt < 0 || inv.Attempt == math.MaxInt {
+			return invalidCheckpoint("invocation %q has invalid attempt", inv.ID)
 		}
 		if inv.Status != InvocationWaiting && inv.Continuation != "" {
 			return invalidCheckpoint("invocation %q has stray continuation", inv.ID)
@@ -180,8 +181,8 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 		if group.JoinNode == "" && len(group.Branches) == 0 {
 			return invalidCheckpoint("group %q has invalid unjoined child count", group.ID)
 		}
-		if group.Attempt < 0 {
-			return invalidCheckpoint("group %q has negative attempt", group.ID)
+		if group.Attempt < 0 || group.Attempt == math.MaxInt {
+			return invalidCheckpoint("group %q has invalid attempt", group.ID)
 		}
 		if group.JoinNode == "" && !group.WakeAt.IsZero() {
 			return invalidCheckpoint("unjoined group %q has stray wake time", group.ID)

@@ -11,11 +11,12 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
+	"github.com/afterlune/luneGraph/checkpoint/memory"
 	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestConfigMigrateUpgradesCheckpoints(t *testing.T) {
-	migrate := func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+	migrate := func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
 		if cp.FormatVersion == 9 {
 			cp.FormatVersion = graph.CheckpointFormatVersion
 			for i := range cp.Invocations {
@@ -24,11 +25,12 @@ func TestConfigMigrateUpgradesCheckpoints(t *testing.T) {
 					cp.Invocations[i].State += 10
 				}
 			}
+			return cp, true, nil
 		}
-		return cp, nil
+		return cp, false, nil
 	}
 
-	build := func(m func(graph.Checkpoint[int]) (graph.Checkpoint[int], error)) *graph.Runner[int] {
+	build := func(m func(graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error)) *graph.Runner[int] {
 		g := graph.New[int]("work")
 		node(t, g, "work", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 			return graph.EndExecution(s + 1), nil
@@ -111,8 +113,8 @@ func TestConfigMigrateUpgradesCheckpoints(t *testing.T) {
 
 	t.Run("error_and_panic", func(t *testing.T) {
 		boom := errors.New("unsupported schema")
-		rErr := build(func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
-			return cp, boom
+		rErr := build(func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
+			return cp, false, boom
 		})
 		if _, _, err := rErr.Resume(ctx, oldCP("mig-err"), nil, nil, graph.Options{}); !errors.Is(err, boom) {
 			t.Fatalf("migrate error = %v, want %v", err, boom)
@@ -121,7 +123,7 @@ func TestConfigMigrateUpgradesCheckpoints(t *testing.T) {
 			t.Fatalf("fork migrate error = %v, want %v", err, boom)
 		}
 
-		rPanic := build(func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+		rPanic := build(func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
 			panic("bad migration")
 		})
 		_, _, err := rPanic.Resume(ctx, oldCP("mig-panic"), nil, nil, graph.Options{})
@@ -293,7 +295,7 @@ func TestOptionsLockerSerializationAndErrors(t *testing.T) {
 func TestConfigMigrateCrossDefinitionIDPersistsAtomically(t *testing.T) {
 	ctx := context.Background()
 	var commits atomic.Int64
-	migrate := func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+	migrate := func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
 		if cp.DefinitionID == "v1" {
 			cp.DefinitionID = "v2"
 			// Rename legacy node and drop obsolete invocation i9 atomically.
@@ -309,8 +311,9 @@ func TestConfigMigrateCrossDefinitionIDPersistsAtomically(t *testing.T) {
 				kept = append(kept, inv)
 			}
 			cp.Invocations = kept
+			return cp, true, nil
 		}
-		return cp, nil
+		return cp, false, nil
 	}
 	g := graph.New[int]("work")
 	node(t, g, "work", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
@@ -403,9 +406,9 @@ func TestConfigMigrateCrossDefinitionIDPersistsAtomically(t *testing.T) {
 		rBadRun, err := g.Compile(graph.Config[int]{
 			DefinitionID: "v2",
 			Clone:        graph.ValueClone[int],
-			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
 				cp.RunID = "different"
-				return cp, nil
+				return cp, true, nil
 			},
 		})
 		if err != nil {
@@ -417,9 +420,9 @@ func TestConfigMigrateCrossDefinitionIDPersistsAtomically(t *testing.T) {
 		rBadRev, err := g.Compile(graph.Config[int]{
 			DefinitionID: "v2",
 			Clone:        graph.ValueClone[int],
-			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], bool, error) {
 				cp.Revision++
-				return cp, nil
+				return cp, true, nil
 			},
 		})
 		if err != nil {
@@ -451,14 +454,14 @@ func TestConfigMigrateDoesNotMutateCallerCheckpoint(t *testing.T) {
 		}
 		return state{M: out}, nil
 	}
-	mutateInPlace := func(fail bool) func(graph.Checkpoint[state]) (graph.Checkpoint[state], error) {
-		return func(cp graph.Checkpoint[state]) (graph.Checkpoint[state], error) {
+	mutateInPlace := func(fail bool) func(graph.Checkpoint[state]) (graph.Checkpoint[state], bool, error) {
+		return func(cp graph.Checkpoint[state]) (graph.Checkpoint[state], bool, error) {
 			cp.Invocations[0].Node = "work"
 			cp.Invocations[0].State.M["k"] = 999
 			if fail {
-				return cp, errors.New("migrate failed")
+				return cp, false, errors.New("migrate failed")
 			}
-			return cp, nil
+			return cp, true, nil
 		}
 	}
 	makeSrc := func(runID string) graph.Checkpoint[state] {
@@ -508,6 +511,53 @@ func TestConfigMigrateDoesNotMutateCallerCheckpoint(t *testing.T) {
 		}
 		if srcResume.Invocations[0].Node != "legacy" || srcResume.Invocations[0].State.M["k"] != 1 {
 			t.Fatalf("resume mutated caller checkpoint (fail=%v): %+v", fail, srcResume.Invocations[0])
+		}
+	}
+}
+
+func TestConfigMigrateNoOpWithFuncFieldDoesNotBumpRevision(t *testing.T) {
+	type fnState struct {
+		Fn func()
+	}
+	clone := func(s fnState) (fnState, error) { return s, nil }
+	store, err := memory.New[fnState](clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := graph.New[fnState]("wait")
+	if err := g.AddNode(graph.NodeSpec[fnState]{
+		Name: "wait",
+		Run: func(_ context.Context, _ graph.CallInfo, s fnState) (graph.Transition[fnState], error) {
+			return graph.Wait(s, "go"), nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s fnState, _ int) (graph.Transition[fnState], error) {
+		return graph.EndExecution(s), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := g.Compile(graph.Config[fnState]{
+		DefinitionID: "fn-state-v1",
+		Clone:        clone,
+		Migrate: func(cp graph.Checkpoint[fnState]) (graph.Checkpoint[fnState], bool, error) {
+			return cp, false, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, paused, err := r.Start(ctx, "fn-run", fnState{Fn: func() {}}, store, graph.Options{})
+	if err != nil || paused.Status != graph.StatusWaiting {
+		t.Fatalf("start = %+v, %v", paused, err)
+	}
+	wantRev := paused.Header.Revision
+	for i := range 3 {
+		_, again, err := r.Recover(ctx, "fn-run", nil, store, graph.Options{})
+		if err != nil || again.Status != graph.StatusWaiting || again.Header.Revision != wantRev {
+			t.Fatalf("recover %d bumped revision: got rev=%d want=%d err=%v", i, again.Header.Revision, wantRev, err)
 		}
 	}
 }

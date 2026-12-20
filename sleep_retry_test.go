@@ -3,6 +3,7 @@ package graph_test
 import (
 	"context"
 	"errors"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -252,5 +253,154 @@ func TestContinuationReturnsDynamicTransitions(t *testing.T) {
 	res, err = exec.Advance(ctx, []graph.ResumeInput{{InvocationID: w.InvocationID, CallID: w.CallID, Payload: []byte(`"go"`)}}, graph.Options{})
 	if err != nil || res.Status != graph.StatusCompleted || res.Final == nil || *res.Final != 115 {
 		t.Fatalf("dyn-wait step 2 = %+v, %v", res, err)
+	}
+}
+
+func TestRetryableFilterPanicBecomesPanicError(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("transient")
+
+	t.Run("node_fail_execution", func(t *testing.T) {
+		calls := 0
+		g := graph.New[int]("n")
+		if err := g.AddNode(graph.NodeSpec[int]{
+			Name:    "n",
+			OnError: graph.FailExecution,
+			Retry: graph.RetryPolicy{
+				MaxAttempts: 3,
+				Initial:     time.Millisecond,
+				Retryable: func(error) bool {
+					panic("filter")
+				},
+			},
+			Run: func(_ context.Context, _ graph.CallInfo, _ int) (graph.Transition[int], error) {
+				calls++
+				return graph.Transition[int]{}, boom
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, res, err := intRunner(t, g).Start(ctx, "retryable-panic-node", 0, nil, graph.Options{WaitForTimers: true})
+		var panicErr *graph.PanicError
+		if !errors.As(err, &panicErr) || panicErr.Callback != "retryable n" || res.Status != graph.StatusFailed || !res.Header.Completed || calls != 1 {
+			t.Fatalf("node retryable panic = %+v, calls=%d, err=%v", res, calls, err)
+		}
+	})
+
+	t.Run("node_fail_invocation", func(t *testing.T) {
+		calls := 0
+		g := graph.New[int]("n")
+		if err := g.AddNode(graph.NodeSpec[int]{
+			Name:    "n",
+			OnError: graph.FailInvocation,
+			Retry: graph.RetryPolicy{
+				MaxAttempts: 3,
+				Initial:     time.Millisecond,
+				Retryable:   func(error) bool { panic("filter-local") },
+			},
+			Run: func(_ context.Context, _ graph.CallInfo, _ int) (graph.Transition[int], error) {
+				calls++
+				return graph.Transition[int]{}, boom
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, res, err := intRunner(t, g).Start(ctx, "retryable-panic-local", 0, nil, graph.Options{WaitForTimers: true})
+		if err != nil || res.Status != graph.StatusCompletedWithFailures || !res.Header.HadLocalFailures || calls != 1 {
+			t.Fatalf("local retryable panic = %+v, calls=%d, err=%v", res, calls, err)
+		}
+	})
+
+	t.Run("join_fail_execution", func(t *testing.T) {
+		calls := 0
+		g := graph.New[int]("fork")
+		node(t, g, "fork", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+			return graph.FanOut(s, graph.Branch[int]{Target: "w", State: 1}), nil
+		})
+		node(t, g, "w", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+			return graph.CompleteBranch(s), nil
+		})
+		if err := g.AddJoin(graph.JoinSpec[int]{
+			Name:         "j",
+			FanOutSource: "fork",
+			OnError:      graph.FailExecution,
+			Retry: graph.RetryPolicy{
+				MaxAttempts: 3,
+				Initial:     time.Millisecond,
+				Retryable:   func(error) bool { panic("join-filter") },
+			},
+			Merge: func(_ context.Context, _ graph.CallInfo, _ int, _ []graph.BranchResult[int]) (int, error) {
+				calls++
+				return 0, boom
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		edge(t, g, "fork", "w")
+		_, res, err := intRunner(t, g).Start(ctx, "retryable-panic-join", 0, nil, graph.Options{WaitForTimers: true})
+		var panicErr *graph.PanicError
+		if !errors.As(err, &panicErr) || panicErr.Callback != "retryable j" || res.Status != graph.StatusFailed || !res.Header.Completed || calls != 1 {
+			t.Fatalf("join retryable panic = %+v, calls=%d, err=%v", res, calls, err)
+		}
+	})
+}
+
+func TestValidationRejectsMaxIntAttempt(t *testing.T) {
+	g := graph.New[int]("fork")
+	node(t, g, "fork", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.FanOut(s, graph.Branch[int]{Target: "w", State: 1}), nil
+	})
+	node(t, g, "w", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.CompleteBranch(s), nil
+	})
+	if err := g.AddJoin(graph.JoinSpec[int]{
+		Name:         "j",
+		FanOutSource: "fork",
+		Merge: func(_ context.Context, _ graph.CallInfo, p int, _ []graph.BranchResult[int]) (int, error) {
+			return p, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	edge(t, g, "fork", "w")
+	r := intRunner(t, g)
+	ctx := context.Background()
+
+	invCP := graph.Checkpoint[int]{
+		FormatVersion: graph.CheckpointFormatVersion,
+		RunID:         "max-attempt-inv",
+		DefinitionID:  "numbers-v1",
+		Revision:      1,
+		NextID:        4,
+		Invocations: []graph.Invocation[int]{
+			{ID: "i1", CallID: "c2", Node: "fork", Status: graph.InvocationSleeping, WakeAt: time.Now().UTC(), Attempt: math.MaxInt},
+		},
+	}
+	if _, _, err := r.Resume(ctx, invCP, nil, nil, graph.Options{}); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+		t.Fatalf("invocation Attempt=MaxInt err = %v, want ErrInvalidCheckpoint", err)
+	}
+
+	groupCP := graph.Checkpoint[int]{
+		FormatVersion: graph.CheckpointFormatVersion,
+		RunID:         "max-attempt-grp",
+		DefinitionID:  "numbers-v1",
+		Revision:      1,
+		NextID:        10,
+		Invocations: []graph.Invocation[int]{
+			{ID: "i1", Node: "fork", Status: graph.InvocationGroup, ChildGroupID: "g3"},
+			{ID: "i4", Node: "j", Status: graph.InvocationJoined, GroupID: "g3", BranchIndex: 0},
+		},
+		Groups: []graph.ActivationGroup{{
+			ID:       "g3",
+			CallID:   "c5",
+			Source:   "fork",
+			ParentID: "i1",
+			JoinNode: "j",
+			Branches: []graph.ActivationBranch{{InvocationID: "i4", Target: "w"}},
+			Attempt:  math.MaxInt,
+		}},
+	}
+	if _, _, err := r.Resume(ctx, groupCP, nil, nil, graph.Options{}); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+		t.Fatalf("group Attempt=MaxInt err = %v, want ErrInvalidCheckpoint", err)
 	}
 }

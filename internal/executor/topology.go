@@ -13,7 +13,7 @@ type Runner[S any] struct {
 	definitionID  string
 	entry         string
 	clone         Clone[S]
-	migrate       func(Checkpoint[S]) (Checkpoint[S], error)
+	migrate       func(Checkpoint[S]) (Checkpoint[S], bool, error)
 	nodes         []CompiledNode[S]
 	joins         []CompiledJoin[S]
 	continuations []CompiledContinuation[S]
