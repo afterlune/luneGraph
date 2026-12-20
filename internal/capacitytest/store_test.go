@@ -9,7 +9,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func openStore(t testing.TB, kind string) graph.Store[state] {
@@ -23,8 +23,8 @@ func openStore(t testing.TB, kind string) graph.Store[state] {
 			t.Fatal(err)
 		}
 		return s
-	case "sqlite":
-		s, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[state]{})
+	case "file":
+		s, err := filestore.Open(context.Background(), filepath.Join(t.TempDir(), "runs.store"), checkpoint.JSON[state]{})
 		if err != nil {
 			t.Fatal(err)
 		}

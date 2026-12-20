@@ -14,7 +14,7 @@ import (
 // Inspect a waiting run after a fixed number of branch-outcome rounds. Seeding and encoding are
 // outside timing; repeated recovery neither writes nor grows the checkpoint.
 func BenchmarkCapacityHistory(b *testing.B) {
-	for _, kind := range []string{"none", "memory", "sqlite"} {
+	for _, kind := range []string{"none", "memory", "file"} {
 		for _, mode := range []string{"terminal", "failure", "mixed"} {
 			for _, rounds := range []int{32, 128, 512} {
 				b.Run(fmt.Sprintf("store=%s/mode=%s/rounds=%d", kind, mode, rounds), func(b *testing.B) {

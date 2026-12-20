@@ -9,7 +9,7 @@ import (
 )
 
 func TestGroupResumeBatchCommitBoundaries(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, fault := range []string{"clone", "cas", "join"} {
 			t.Run(kind+"/"+fault, func(t *testing.T) {
 				ctx := context.Background()

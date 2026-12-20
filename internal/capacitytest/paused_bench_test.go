@@ -10,9 +10,9 @@ import (
 )
 
 func BenchmarkCapacityPaused(b *testing.B) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		counts := []int{128, 1024, 8192}
-		if kind == "sqlite" {
+		if kind == "file" {
 			counts = counts[:2]
 		}
 		for _, count := range counts {

@@ -9,7 +9,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type durableBenchmarkState struct {
@@ -17,7 +17,7 @@ type durableBenchmarkState struct {
 }
 
 func BenchmarkDurableSequentialExecution(b *testing.B) {
-	for _, persistence := range []string{"memory", "sqlite"} {
+	for _, persistence := range []string{"memory", "file"} {
 		for _, stepsPerCall := range []int{1, 16} {
 			b.Run("storage="+persistence+"/steps="+strconv.Itoa(stepsPerCall), func(b *testing.B) {
 				ctx := context.Background()
@@ -51,7 +51,7 @@ func BenchmarkDurableSequentialExecution(b *testing.B) {
 }
 
 func BenchmarkDurableFanoutJoin(b *testing.B) {
-	for _, persistence := range []string{"memory", "sqlite"} {
+	for _, persistence := range []string{"memory", "file"} {
 		for _, width := range []int{2, 8, 32} {
 			for _, concurrency := range []struct {
 				name  string
@@ -102,14 +102,14 @@ func durableBenchmarkStore(b *testing.B, persistence string) graph.Store[durable
 			b.Fatal(err)
 		}
 		return store
-	case "sqlite":
-		store, err := sqlite.Open(context.Background(), filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[durableBenchmarkState]{})
+	case "file":
+		store, err := filestore.Open(context.Background(), filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[durableBenchmarkState]{})
 		if err != nil {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() {
 			if err := store.Close(); err != nil {
-				b.Errorf("close SQLite benchmark store: %v", err)
+				b.Errorf("close file store benchmark store: %v", err)
 			}
 		})
 		return store

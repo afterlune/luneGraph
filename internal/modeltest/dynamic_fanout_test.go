@@ -10,7 +10,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type dynamicState struct {
@@ -101,7 +101,7 @@ func dynamicStore(t testing.TB, kind string) graph.Store[dynamicState] {
 		}
 		return store
 	}
-	store, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "dynamic.db"), checkpoint.JSON[dynamicState]{})
+	store, err := filestore.Open(context.Background(), filepath.Join(t.TempDir(), "dynamic.db"), checkpoint.JSON[dynamicState]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func runDynamicModel(t testing.TB, kind string, tasks, depth int) {
 
 func TestDynamicFanOutModelSequences(t *testing.T) {
 	round := 0
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for tasks := 0; tasks <= 4; tasks++ {
 			for depth := 0; depth <= 3; depth++ {
 				t.Run(fmt.Sprintf("%s/tasks=%d/depth=%d", kind, tasks, depth), func(t *testing.T) {

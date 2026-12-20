@@ -11,7 +11,7 @@ import (
 )
 
 func TestWideRotationAcrossBudgetAndWait(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			g := graph.New[state]("fork")
 			targets := make([]string, 16)

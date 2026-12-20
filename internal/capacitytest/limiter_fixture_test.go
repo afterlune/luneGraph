@@ -129,7 +129,7 @@ func (p *limiterPopulation) verify(t testing.TB, capacity int) {
 }
 
 func TestCapacitySharedLimiter(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, capacity := range []int{1, 8} {
 			t.Run(fmt.Sprintf("%s/capacity=%d", kind, capacity), func(t *testing.T) {
 				p := newLimiterPopulation(t, kind, capacity)

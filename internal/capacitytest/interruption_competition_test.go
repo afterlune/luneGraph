@@ -18,7 +18,7 @@ type competitionResult struct {
 }
 
 func TestCapacityInterruptionRecoveryCompetition(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, mode := range []string{"both-interrupt", "both-commit", "complete-before-interrupt", "fail-before-interrupt"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

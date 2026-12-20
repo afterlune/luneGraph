@@ -7,7 +7,7 @@ import (
 )
 
 func BenchmarkCapacityInterruption(b *testing.B) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, concurrency := range []int{1, 8} {
 			b.Run(fmt.Sprintf("%s/concurrency=%d", kind, concurrency), func(b *testing.B) {
 				c := &interruptionController{}

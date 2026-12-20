@@ -28,7 +28,7 @@ func (s *revisionConflictStore) Commit(ctx context.Context, expected uint64, cha
 }
 
 func TestNestedGroupFailureAndCompactionReplay(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			g := graph.New[state]("fork")
 			outer := []string{"nested"}

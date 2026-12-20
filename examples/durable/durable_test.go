@@ -11,7 +11,77 @@ import (
 	"testing"
 
 	graph "github.com/afterlune/luneGraph"
+	"github.com/afterlune/luneGraph/checkpoint"
+	"github.com/afterlune/luneGraph/checkpoint/storetest"
 )
+
+func TestExampleFileStoreContract(t *testing.T) {
+	storetest.Run(t, func(t *testing.T) graph.Store[storetest.State] {
+		s, err := openFileStore(context.Background(), filepath.Join(t.TempDir(), "runs.store"), checkpoint.JSON[storetest.State]{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	})
+
+	ctx := context.Background()
+	if _, err := openFileStore[int](nil, "a.store", checkpoint.JSON[int]{}); err == nil {
+		t.Fatal("accepted nil context")
+	}
+	if _, err := openFileStore[int](ctx, "", checkpoint.JSON[int]{}); err == nil {
+		t.Fatal("accepted empty path")
+	}
+	if _, err := openFileStore[int](ctx, filepath.Join(t.TempDir(), "a.store"), nil); err == nil {
+		t.Fatal("accepted nil codec")
+	}
+	if _, err := openFileStore[int](ctx, t.TempDir(), checkpoint.JSON[int]{}); err == nil {
+		t.Fatal("accepted directory path")
+	}
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.store")
+	if err := os.WriteFile(corruptPath, []byte("{bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openFileStore[int](ctx, corruptPath, checkpoint.JSON[int]{}); !errors.Is(err, checkpoint.ErrCorrupt) {
+		t.Fatalf("corrupt open = %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "reopen.store")
+	s, err := openFileStore(ctx, path, checkpoint.JSON[int]{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := graph.Checkpoint[int]{
+		FormatVersion: graph.CheckpointFormatVersion,
+		RunID:         "r1",
+		DefinitionID:  "d1",
+		Revision:      1,
+		Invocations:   []graph.Invocation[int]{{ID: "i1", CallID: "c1", Node: "start", Status: graph.InvocationReady, State: 9}},
+	}
+	if err := s.Create(ctx, cp); err != nil {
+		t.Fatal(err)
+	}
+	bad := cp
+	bad.Revision = 2
+	if err := s.Create(ctx, bad); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+		t.Fatalf("create rev 2 = %v", err)
+	}
+	if err := s.Delete(ctx, ""); err == nil {
+		t.Fatal("delete accepted empty id")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openFileStore(ctx, path, checkpoint.JSON[int]{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Load(ctx, "r1")
+	if err != nil || len(got.Invocations) != 1 || got.Invocations[0].State != 9 {
+		t.Fatalf("reopened load = %+v, %v", got, err)
+	}
+}
 
 func TestMainEntryPoint(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "main.db")

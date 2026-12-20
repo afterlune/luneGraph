@@ -14,7 +14,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestOpenAIResponsesAdapterBuildsStructuredRequestAndNormalizesUsage(t *testing.T) {
@@ -188,7 +188,7 @@ func TestOpenAIResponsesAdapterValidatesConfigurationAndSchemas(t *testing.T) {
 	}
 }
 
-func TestMixedProviderTeamRecoversFromSQLiteWithStableModelIDs(t *testing.T) {
+func TestMixedProviderTeamRecoversFromFileStoreWithStableModelIDs(t *testing.T) {
 	var openAICalls, deepSeekCalls int
 	var countMu = make(chan struct{}, 1)
 	countMu <- struct{}{}
@@ -293,7 +293,7 @@ func TestMixedProviderTeamRecoversFromSQLiteWithStableModelIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := t.TempDir() + "/mixed.db"
-	store, err := sqlite.Open(context.Background(), db, checkpoint.JSON[teamState]{})
+	store, err := filestore.Open(context.Background(), db, checkpoint.JSON[teamState]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestMixedProviderTeamRecoversFromSQLiteWithStableModelIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recoveredStore, err := sqlite.Open(context.Background(), db, checkpoint.JSON[teamState]{})
+	recoveredStore, err := filestore.Open(context.Background(), db, checkpoint.JSON[teamState]{})
 	if err != nil {
 		t.Fatal(err)
 	}

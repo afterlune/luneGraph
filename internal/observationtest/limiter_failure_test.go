@@ -10,7 +10,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 	"github.com/afterlune/luneGraph/internal/limit"
 )
 
@@ -20,9 +20,9 @@ func failureStore(t *testing.T, kind string) (graph.Store[int], func() graph.Sto
 		return memoryStore(t), nil
 	}
 	path := filepath.Join(t.TempDir(), "failure.db")
-	open := func() *sqlite.Store[int] {
+	open := func() *filestore.Store[int] {
 		t.Helper()
-		store, err := sqlite.Open(context.Background(), path, checkpoint.JSON[int]{})
+		store, err := filestore.Open(context.Background(), path, checkpoint.JSON[int]{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func failureResolutions(events []graph.Event) map[string]graph.Event {
 
 func TestLimiterNestedFailGroupProgress(t *testing.T) {
 	for _, origin := range []string{"node", "join"} {
-		for _, kind := range []string{"memory", "sqlite"} {
+		for _, kind := range []string{"memory", "file"} {
 			modes := []string{"success", "cancel"}
 			if kind == "memory" {
 				modes = append(modes, "conflict", "unknown without write", "unknown after write")

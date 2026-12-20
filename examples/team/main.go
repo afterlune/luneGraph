@@ -12,7 +12,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func main() {
@@ -31,7 +31,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) (err
 	command := args[0]
 	flags := flag.NewFlagSet("team "+command, flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
-	dbPath := flags.String("db", "runs.db", "SQLite checkpoint path (parent directory must exist)")
+	dbPath := flags.String("db", "runs.store", "checkpoint file path (parent directory must exist)")
 	runID := flags.String("run", "team-demo", "execution ID")
 	provider := flags.String("provider", "offline", "model mode: offline, deepseek, or registry")
 	modelConfigPath := flags.String("config", "", "JSON model registry config (required by provider=registry)")
@@ -114,7 +114,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) (err
 	if err != nil {
 		return err
 	}
-	store, err := sqlite.Open(ctx, *dbPath, checkpoint.JSON[teamState]{})
+	store, err := filestore.Open(ctx, *dbPath, checkpoint.JSON[teamState]{})
 	if err != nil {
 		return err
 	}

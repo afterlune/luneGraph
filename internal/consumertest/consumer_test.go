@@ -25,7 +25,7 @@ func TestIndependentModuleDurableExample(t *testing.T) {
 	if err := os.Mkdir(consumerDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	module := "module example.com/lunegraph-consumer-check\n\ngo 1.26.5\n\nrequire " + modulePath + " v0.0.0\n\nreplace " + modulePath + " => " + strconv.Quote(filepath.ToSlash(repoRoot)) + "\n"
+	module := "module example.com/lunegraph-consumer-check\n\ngo 1.27.5\n\nrequire " + modulePath + " v0.0.0\n\nreplace " + modulePath + " => " + strconv.Quote(filepath.ToSlash(repoRoot)) + "\n"
 	if err := os.WriteFile(filepath.Join(consumerDir, "go.mod"), []byte(module), 0600); err != nil {
 		t.Fatal(err)
 	}

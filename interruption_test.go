@@ -11,7 +11,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type interruptionStore struct {
@@ -79,10 +79,10 @@ func TestNodeInterruptionPoliciesAndRecovery(t *testing.T) {
 	}
 }
 
-func TestInterruptionSQLiteReopen(t *testing.T) {
+func TestInterruptionFileReopen(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "runs.db")
-	store, err := sqlite.Open(ctx, path, checkpoint.JSON[int]{})
+	store, err := filestore.Open(ctx, path, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestInterruptionSQLiteReopen(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err = sqlite.Open(ctx, path, checkpoint.JSON[int]{})
+	store, err = filestore.Open(ctx, path, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}

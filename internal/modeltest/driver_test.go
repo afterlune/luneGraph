@@ -160,7 +160,7 @@ func runSequence(t testing.TB, parallel bool, kind string, data []byte, requireF
 			}
 		}
 		fired = fired || didFire
-		if kind == "sqlite" && didFire {
+		if kind == "file" && didFire {
 			store.reopen(t)
 			again, err := store.Load(ctx, "model-run")
 			if err != nil || !reflect.DeepEqual(again, loaded) {

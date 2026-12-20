@@ -11,7 +11,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func checkCallbackDeadline(ctx context.Context, entry bool) error {
@@ -146,13 +146,13 @@ func entryTimeoutGraph(t *testing.T, mode string) *graph.Graph[int] {
 }
 
 func TestEntryTimeoutEndsAtAcceptedEntryOutcome(t *testing.T) {
-	for _, storage := range []string{"memory", "sqlite"} {
+	for _, storage := range []string{"memory", "file"} {
 		for _, mode := range []string{"static", "dynamic", "wait", "loop", "return", "complete", "end"} {
 			t.Run(storage+"/"+mode, func(t *testing.T) {
 				ctx := context.Background()
 				var raw graph.Store[int] = newMemoryStore(t)
-				if storage == "sqlite" {
-					s, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
+				if storage == "file" {
+					s, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -313,7 +313,7 @@ func TestRejectedEntryOutcomesRetainOverrideAndReplayIdentity(t *testing.T) {
 }
 
 func TestEntryFanOutCloneFailureRetainsOverrideAndReplaysCallback(t *testing.T) {
-	for _, storage := range []string{"memory", "sqlite"} {
+	for _, storage := range []string{"memory", "file"} {
 		t.Run(storage, func(t *testing.T) {
 			ctx := context.Background()
 			g := graph.New[int]("dispatch")
@@ -373,8 +373,8 @@ func TestEntryFanOutCloneFailureRetainsOverrideAndReplaysCallback(t *testing.T) 
 				t.Fatal(err)
 			}
 			var raw graph.Store[int] = newMemoryStore(t)
-			if storage == "sqlite" {
-				s, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
+			if storage == "file" {
+				s, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
 				if err != nil {
 					t.Fatal(err)
 				}

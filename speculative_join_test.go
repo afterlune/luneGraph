@@ -10,7 +10,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type speculativeState struct {
@@ -439,7 +439,7 @@ func (s *rejectSpeculativeJoinStore) Commit(ctx context.Context, expected uint64
 
 func TestSpeculativeJoinPersistenceAndRecovery(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "speculative.db")
-	store, err := sqlite.Open(context.Background(), dbPath, checkpoint.JSON[int]{})
+	store, err := filestore.Open(context.Background(), dbPath, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,13 +488,13 @@ func TestSpeculativeJoinPersistenceAndRecovery(t *testing.T) {
 	rejectStore.reject.Store(true)
 
 	// Start will hit ErrConflict when DeleteGroups is committed for the speculative join
-	_, res, err := runner.Start(context.Background(), "speculative-sqlite-run", 100, rejectStore, graph.Options{MaxConcurrency: 4})
+	_, res, err := runner.Start(context.Background(), "speculative-file-run", 100, rejectStore, graph.Options{MaxConcurrency: 4})
 	if !errors.Is(err, graph.ErrConflict) {
 		t.Fatalf("expected ErrConflict, got: %+v, %v", res, err)
 	}
 
-	// Load checkpoint from SQLite: activation group still exists with branches
-	cp, err := store.Load(context.Background(), "speculative-sqlite-run")
+	// Load checkpoint from file store: activation group still exists with branches
+	cp, err := store.Load(context.Background(), "speculative-file-run")
 	if err != nil {
 		t.Fatalf("load failed: %v", err)
 	}
@@ -503,13 +503,13 @@ func TestSpeculativeJoinPersistenceAndRecovery(t *testing.T) {
 	}
 
 	// Replay recovery: will re-trigger speculative join, execute Merge, and commit successfully
-	_, recovered, err := runner.Recover(context.Background(), "speculative-sqlite-run", nil, rejectStore, graph.Options{MaxConcurrency: 4})
+	_, recovered, err := runner.Recover(context.Background(), "speculative-file-run", nil, rejectStore, graph.Options{MaxConcurrency: 4})
 	if err != nil || recovered.Status != graph.StatusCompleted || recovered.Final == nil {
 		t.Fatalf("recovery failed: %+v, %v", recovered, err)
 	}
 
 	// Verify all child branches and groups are cleaned up in final checkpoint
-	finalCP, err := store.Load(context.Background(), "speculative-sqlite-run")
+	finalCP, err := store.Load(context.Background(), "speculative-file-run")
 	if err != nil {
 		t.Fatalf("load final failed: %v", err)
 	}

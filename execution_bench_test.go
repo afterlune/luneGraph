@@ -11,7 +11,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func BenchmarkSequentialExecution(b *testing.B) {
@@ -139,7 +139,7 @@ func benchmarkCanMergeRunner(b *testing.B) *graph.Runner[int] {
 }
 
 func BenchmarkConcurrentRuns(b *testing.B) {
-	for _, persistence := range []string{"none", "memory", "sqlite"} {
+	for _, persistence := range []string{"none", "memory", "file"} {
 		b.Run(persistence, func(b *testing.B) {
 			runner := benchmarkSingleNodeRunner(b)
 			var store graph.Store[int]
@@ -151,13 +151,13 @@ func BenchmarkConcurrentRuns(b *testing.B) {
 					b.Fatal(err)
 				}
 				store = memoryStore
-			case "sqlite":
-				sqliteStore, err := sqlite.Open(context.Background(), filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[int]{})
+			case "file":
+				fileStore, err := filestore.Open(context.Background(), filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[int]{})
 				if err != nil {
 					b.Fatal(err)
 				}
-				store = sqliteStore
-				closeStore = sqliteStore.Close
+				store = fileStore
+				closeStore = fileStore.Close
 			}
 			if closeStore != nil {
 				defer func() {

@@ -11,7 +11,7 @@ import (
 )
 
 func TestCompletedPopulationRetentionAndRecovery(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			const count = 64
 			r, store := compile(t, chainGraph(t, 2)), openStore(t, kind)

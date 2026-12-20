@@ -10,10 +10,10 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
-func TestNestedFailGroupRecoveryAfterSQLiteReopen(t *testing.T) {
+func TestNestedFailGroupRecoveryAfterFileReopen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	const (
@@ -111,7 +111,7 @@ func TestNestedFailGroupRecoveryAfterSQLiteReopen(t *testing.T) {
 	}
 	runner := compile()
 
-	store, err := sqlite.Open(ctx, dbPath, checkpoint.JSON[int]{})
+	store, err := filestore.Open(ctx, dbPath, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestNestedFailGroupRecoveryAfterSQLiteReopen(t *testing.T) {
 	}
 	store = nil
 
-	store, err = sqlite.Open(ctx, dbPath, checkpoint.JSON[int]{})
+	store, err = filestore.Open(ctx, dbPath, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestNestedFailGroupRecoveryAfterSQLiteReopen(t *testing.T) {
 		}
 	}
 	if !reopenedNestedParent {
-		t.Fatalf("SQLite lost nested activation parent: %+v", reopened.Invocations)
+		t.Fatalf("file store lost nested activation parent: %+v", reopened.Invocations)
 	}
 	runner = compile()
 	resultExecution, result, err := runner.Recover(ctx, runID, nil, store, graph.Options{MaxConcurrency: 4})

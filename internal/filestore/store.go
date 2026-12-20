@@ -1,0 +1,495 @@
+// Package filestore provides a zero-dependency local file-backed graph.Store
+// intended for tests and CLI examples. Applications running in production
+// should implement graph.Store for their own database backend.
+package filestore
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+
+	graph "github.com/afterlune/luneGraph"
+	"github.com/afterlune/luneGraph/checkpoint"
+)
+
+const fileFormatVersion uint32 = 1
+
+type persistedFile struct {
+	FormatVersion uint32                  `json:"format_version"`
+	Runs          map[string]persistedRun `json:"runs"`
+}
+
+type persistedRun struct {
+	Header      graph.Header                     `json:"header"`
+	HasFinal    bool                             `json:"has_final,omitempty"`
+	Final       []byte                           `json:"final,omitempty"`
+	Invocations map[string]persistedInvocation   `json:"invocations,omitempty"`
+	Groups      map[string]graph.ActivationGroup `json:"groups,omitempty"`
+}
+
+type persistedInvocation struct {
+	ID           string                 `json:"id"`
+	CallID       string                 `json:"call_id"`
+	Node         string                 `json:"node"`
+	Status       graph.InvocationStatus `json:"status"`
+	GroupID      string                 `json:"group_id,omitempty"`
+	ChildGroupID string                 `json:"child_group_id,omitempty"`
+	BranchIndex  int                    `json:"branch_index,omitempty"`
+	Continuation string                 `json:"continuation,omitempty"`
+	Next         []string               `json:"next,omitempty"`
+	State        []byte                 `json:"state,omitempty"`
+}
+
+type pathEntry struct {
+	mu   sync.Mutex
+	data persistedFile
+}
+
+var (
+	entriesMu sync.Mutex
+	entries   = make(map[string]*pathEntry)
+)
+
+func getPathEntry(absPath string) *pathEntry {
+	entriesMu.Lock()
+	defer entriesMu.Unlock()
+	e, ok := entries[absPath]
+	if !ok {
+		e = &pathEntry{}
+		entries[absPath] = e
+	}
+	return e
+}
+
+// Store is a concurrent-safe, local file-backed implementation of graph.Store.
+type Store[S any] struct {
+	path   string
+	codec  checkpoint.StateCodec[S]
+	entry  *pathEntry
+	mu     sync.Mutex
+	closed bool
+}
+
+// Open opens or creates a local checkpoint file. Its parent directory must
+// already exist. Close the returned Store when it is no longer needed.
+func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S]) (*Store[S], error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
+	if codec == nil || isNilCodec(codec) {
+		return nil, errors.New("checkpoint codec is required")
+	}
+	if strings.TrimSpace(path) == "" || path == ":memory:" || strings.HasPrefix(path, "file:") {
+		return nil, errors.New("store path must name a local file")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store path: %w", err)
+	}
+	parent, err := os.Stat(filepath.Dir(abs))
+	if err != nil {
+		return nil, fmt.Errorf("store parent: %w", err)
+	}
+	if !parent.IsDir() {
+		return nil, errors.New("store parent is not a directory")
+	}
+	entry := getPathEntry(abs)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read store: %w", err)
+		}
+		empty := persistedFile{
+			FormatVersion: fileFormatVersion,
+			Runs:          make(map[string]persistedRun),
+		}
+		encoded, marshalErr := json.Marshal(empty)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		if writeErr := writeFileAtomic(abs, encoded); writeErr != nil {
+			return nil, fmt.Errorf("create store: %w", writeErr)
+		}
+		entry.data = empty
+	} else {
+		var loaded persistedFile
+		if err := json.Unmarshal(raw, &loaded); err != nil || loaded.FormatVersion != fileFormatVersion {
+			return nil, fmt.Errorf("open store: %w", checkpoint.ErrCorrupt)
+		}
+		if loaded.Runs == nil {
+			loaded.Runs = make(map[string]persistedRun)
+		}
+		entry.data = loaded
+	}
+	return &Store[S]{path: abs, codec: codec, entry: entry}, nil
+}
+
+// Close marks the store handle closed.
+func (s *Store[S]) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Store[S]) check(ctx context.Context) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	if s == nil {
+		return errors.New("store is nil")
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return errors.New("store is closed")
+	}
+	return nil
+}
+
+func checkContext(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("context must not be nil")
+	}
+	return ctx.Err()
+}
+
+func isNilCodec[S any](codec checkpoint.StateCodec[S]) bool {
+	v := reflect.ValueOf(codec)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func (s *Store[S]) encodeState(value S) ([]byte, error) {
+	data, err := s.codec.Append(nil, value)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(data), nil
+}
+
+func (s *Store[S]) encodeChange(c graph.Change[S]) (hasFinal bool, final []byte, invs []persistedInvocation, groups []graph.ActivationGroup, err error) {
+	if c.Final != nil {
+		hasFinal = true
+		final, err = s.encodeState(*c.Final)
+		if err != nil {
+			return false, nil, nil, nil, fmt.Errorf("encode final: %w", err)
+		}
+	}
+	if len(c.UpsertInvocations) > 0 {
+		invs = make([]persistedInvocation, len(c.UpsertInvocations))
+		for i, v := range c.UpsertInvocations {
+			encoded, encErr := s.encodeState(v.State)
+			if encErr != nil {
+				return false, nil, nil, nil, fmt.Errorf("encode invocation %q: %w", v.ID, encErr)
+			}
+			invs[i] = persistedInvocation{
+				ID:           v.ID,
+				CallID:       v.CallID,
+				Node:         v.Node,
+				Status:       v.Status,
+				GroupID:      v.GroupID,
+				ChildGroupID: v.ChildGroupID,
+				BranchIndex:  v.BranchIndex,
+				Continuation: v.Continuation,
+				Next:         slices.Clone(v.Next),
+				State:        encoded,
+			}
+		}
+	}
+	if len(c.UpsertGroups) > 0 {
+		groups = make([]graph.ActivationGroup, len(c.UpsertGroups))
+		for i, g := range c.UpsertGroups {
+			g.Branches = slices.Clone(g.Branches)
+			groups[i] = g
+		}
+	}
+	return hasFinal, final, invs, groups, nil
+}
+
+func (s *Store[S]) persist(next persistedFile) error {
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.path, encoded); err != nil {
+		return err
+	}
+	s.entry.data = next
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".lunegraph-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	if err := checkpoint.ValidateCheckpointHeader(value); err != nil {
+		return err
+	}
+	if value.Revision != 1 {
+		return graph.ErrInvalidCheckpoint
+	}
+	change := value.Change()
+	if err := checkpoint.ValidateChange(0, change); err != nil {
+		return err
+	}
+	hasFinal, final, invs, groups, err := s.encodeChange(change)
+	if err != nil {
+		return err
+	}
+	run := persistedRun{
+		Header:   change.Header.Clone(),
+		HasFinal: hasFinal,
+		Final:    final,
+	}
+	if len(invs) > 0 {
+		run.Invocations = make(map[string]persistedInvocation, len(invs))
+		for _, v := range invs {
+			run.Invocations[v.ID] = v
+		}
+	}
+	if len(groups) > 0 {
+		run.Groups = make(map[string]graph.ActivationGroup, len(groups))
+		for _, g := range groups {
+			run.Groups[g.ID] = g
+		}
+	}
+	s.entry.mu.Lock()
+	defer s.entry.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, exists := s.entry.data.Runs[value.RunID]; exists {
+		return graph.ErrConflict
+	}
+	next := persistedFile{
+		FormatVersion: fileFormatVersion,
+		Runs:          maps.Clone(s.entry.data.Runs),
+	}
+	next.Runs[value.RunID] = run
+	return s.persist(next)
+}
+
+func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S]) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	if err := checkpoint.ValidateChange(expected, c); err != nil {
+		return err
+	}
+	hasFinal, final, invs, groups, err := s.encodeChange(c)
+	if err != nil {
+		return err
+	}
+	s.entry.mu.Lock()
+	defer s.entry.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prev, ok := s.entry.data.Runs[c.Header.RunID]
+	if !ok || prev.Header.DefinitionID != c.Header.DefinitionID || prev.Header.Revision != expected {
+		return graph.ErrConflict
+	}
+	if err := checkpoint.ValidateAdvance(prev.Header, c.Header); err != nil {
+		return err
+	}
+	run := persistedRun{
+		Header:   c.Header.Clone(),
+		HasFinal: hasFinal,
+		Final:    final,
+	}
+	if !c.Header.Completed {
+		run.Invocations = maps.Clone(prev.Invocations)
+		if run.Invocations == nil && len(invs) > 0 {
+			run.Invocations = make(map[string]persistedInvocation, len(invs))
+		}
+		for _, id := range c.DeleteInvocations {
+			delete(run.Invocations, id)
+		}
+		for _, v := range invs {
+			run.Invocations[v.ID] = v
+		}
+		run.Groups = maps.Clone(prev.Groups)
+		if run.Groups == nil && len(groups) > 0 {
+			run.Groups = make(map[string]graph.ActivationGroup, len(groups))
+		}
+		for _, id := range c.DeleteGroups {
+			delete(run.Groups, id)
+		}
+		for _, g := range groups {
+			run.Groups[g.ID] = g
+		}
+	}
+	next := persistedFile{
+		FormatVersion: fileFormatVersion,
+		Runs:          maps.Clone(s.entry.data.Runs),
+	}
+	next.Runs[c.Header.RunID] = run
+	return s.persist(next)
+}
+
+func (s *Store[S]) LoadHeader(ctx context.Context, id string) (graph.Header, error) {
+	if err := s.check(ctx); err != nil {
+		return graph.Header{}, err
+	}
+	s.entry.mu.Lock()
+	run, ok := s.entry.data.Runs[id]
+	s.entry.mu.Unlock()
+	if !ok {
+		return graph.Header{}, fmt.Errorf("run %q: %w", id, checkpoint.ErrNotFound)
+	}
+	return run.Header.Clone(), nil
+}
+
+func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], error) {
+	if err := s.check(ctx); err != nil {
+		return graph.Checkpoint[S]{}, err
+	}
+	s.entry.mu.Lock()
+	run, ok := s.entry.data.Runs[id]
+	if !ok {
+		s.entry.mu.Unlock()
+		return graph.Checkpoint[S]{}, fmt.Errorf("run %q: %w", id, checkpoint.ErrNotFound)
+	}
+	header := run.Header.Clone()
+	hasFinal := run.HasFinal
+	finalRaw := slices.Clone(run.Final)
+	rawInvs := make([]persistedInvocation, 0, len(run.Invocations))
+	for _, v := range run.Invocations {
+		v.Next = slices.Clone(v.Next)
+		v.State = slices.Clone(v.State)
+		rawInvs = append(rawInvs, v)
+	}
+	groups := make([]graph.ActivationGroup, 0, len(run.Groups))
+	for _, g := range run.Groups {
+		g.Branches = slices.Clone(g.Branches)
+		groups = append(groups, g)
+	}
+	s.entry.mu.Unlock()
+
+	cp := graph.Checkpoint[S]{
+		FormatVersion:    header.FormatVersion,
+		RunID:            header.RunID,
+		DefinitionID:     header.DefinitionID,
+		Revision:         header.Revision,
+		Steps:            header.Steps,
+		NextID:           header.NextID,
+		ScheduleCursor:   header.ScheduleCursor,
+		Completed:        header.Completed,
+		HadLocalFailures: header.HadLocalFailures,
+		Failure:          header.Failure,
+		Groups:           groups,
+	}
+	if hasFinal {
+		final, err := s.codec.Unmarshal(finalRaw)
+		if err != nil {
+			return graph.Checkpoint[S]{}, fmt.Errorf("decode final: %w", err)
+		}
+		cp.Final = &final
+	}
+	if len(rawInvs) > 0 {
+		slices.SortFunc(rawInvs, func(a, b persistedInvocation) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+		cp.Invocations = make([]graph.Invocation[S], len(rawInvs))
+		for i, v := range rawInvs {
+			state, err := s.codec.Unmarshal(v.State)
+			if err != nil {
+				return graph.Checkpoint[S]{}, fmt.Errorf("decode invocation %q: %w", v.ID, err)
+			}
+			cp.Invocations[i] = graph.Invocation[S]{
+				ID:           v.ID,
+				CallID:       v.CallID,
+				Node:         v.Node,
+				Status:       v.Status,
+				GroupID:      v.GroupID,
+				ChildGroupID: v.ChildGroupID,
+				BranchIndex:  v.BranchIndex,
+				Continuation: v.Continuation,
+				Next:         v.Next,
+				State:        state,
+			}
+		}
+	}
+	if len(cp.Groups) > 0 {
+		slices.SortFunc(cp.Groups, func(a, b graph.ActivationGroup) int {
+			return cmp.Compare(a.ID, b.ID)
+		})
+	} else {
+		cp.Groups = nil
+	}
+	return cp, nil
+}
+
+func (s *Store[S]) Delete(ctx context.Context, id string) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	if !checkpoint.ValidName(id) {
+		return errors.New("invalid run ID")
+	}
+	s.entry.mu.Lock()
+	defer s.entry.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := s.entry.data.Runs[id]; !ok {
+		return checkpoint.ErrNotFound
+	}
+	next := persistedFile{
+		FormatVersion: fileFormatVersion,
+		Runs:          maps.Clone(s.entry.data.Runs),
+	}
+	delete(next.Runs, id)
+	return s.persist(next)
+}
+
+var _ graph.Store[int] = (*Store[int])(nil)

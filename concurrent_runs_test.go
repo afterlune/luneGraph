@@ -11,7 +11,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type concurrentRunState struct {
@@ -28,7 +28,7 @@ func cloneConcurrentRunState(state concurrentRunState) (concurrentRunState, erro
 
 func TestConcurrentRunsShareRunnerAndStore(t *testing.T) {
 	const runCount = 16
-	for _, persistence := range []string{"none", "memory", "sqlite"} {
+	for _, persistence := range []string{"none", "memory", "file"} {
 		t.Run(persistence, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -42,13 +42,13 @@ func TestConcurrentRunsShareRunnerAndStore(t *testing.T) {
 					t.Fatal(err)
 				}
 				store = memoryStore
-			case "sqlite":
-				sqliteStore, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[concurrentRunState]{})
+			case "file":
+				fileStore, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[concurrentRunState]{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				store = sqliteStore
-				closeStore = sqliteStore.Close
+				store = fileStore
+				closeStore = fileStore.Close
 			}
 			if closeStore != nil {
 				t.Cleanup(func() {

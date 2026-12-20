@@ -53,7 +53,7 @@ func TestRepeatedBudgetWaitAndRecovery(t *testing.T) {
 	for _, profile := range []struct {
 		kind          string
 		width, rounds int
-	}{{"memory", 32, 32}, {"sqlite", 8, 8}} {
+	}{{"memory", 32, 32}, {"file", 8, 8}} {
 		t.Run(profile.kind, func(t *testing.T) {
 			ctx := context.Background()
 			r, store := fanoutRunner(t, profile.width, 0, 4), openStore(t, profile.kind)
@@ -99,7 +99,7 @@ func TestRepeatedBudgetWaitAndRecovery(t *testing.T) {
 }
 
 func TestSharedWaitingPopulation(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			r, store := waitingRunner(t), openStore(t, kind)
 			slots := population(t, r, store, 64)

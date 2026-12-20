@@ -28,7 +28,7 @@ func seedInterrupted(t testing.TB, r *graph.Runner[state], store graph.Store[sta
 }
 
 func TestCapacityInterruptionLifecycle(t *testing.T) {
-	for _, kind := range []string{"none", "memory", "sqlite"} {
+	for _, kind := range []string{"none", "memory", "file"} {
 		for _, width := range []int{8, 128} {
 			for _, concurrency := range []int{1, 8} {
 				t.Run(fmt.Sprintf("%s/width=%d/concurrency=%d", kind, width, concurrency), func(t *testing.T) {
@@ -55,7 +55,7 @@ func TestCapacityInterruptionLifecycle(t *testing.T) {
 }
 
 func TestCapacitySharedInterruptionLifecycle(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			c := &interruptionController{}
 			r, store := interruptionRunner(t, 8, c), openStore(t, kind)

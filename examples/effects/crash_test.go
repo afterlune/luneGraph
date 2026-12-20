@@ -14,8 +14,8 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
 	"github.com/afterlune/luneGraph/examples/effects/internal/ledger"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestEffectCrashHelper(t *testing.T) {
@@ -26,7 +26,7 @@ func TestEffectCrashHelper(t *testing.T) {
 	// Go may terminate it with deadlock detection before the kill/recovery check.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
-	store, err := sqlite.Open(ctx, os.Getenv("LUNE_EFFECT_CHECKPOINTS"), checkpoint.JSON[state]{})
+	store, err := filestore.Open(ctx, os.Getenv("LUNE_EFFECT_CHECKPOINTS"), checkpoint.JSON[state]{})
 	check(t, err)
 	defer store.Close()
 	l, err := ledger.Open(ctx, os.Getenv("LUNE_EFFECT_DATABASE"))
@@ -96,7 +96,7 @@ func TestRecoveryAfterEffectCommitAndProcessCrash(t *testing.T) {
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("child exited normally")
 	}
-	store, err := sqlite.Open(context.Background(), cpPath, checkpoint.JSON[state]{})
+	store, err := filestore.Open(context.Background(), cpPath, checkpoint.JSON[state]{})
 	check(t, err)
 	defer store.Close()
 	l, err := ledger.Open(context.Background(), effectPath)

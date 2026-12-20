@@ -29,7 +29,7 @@ func seeds(parallel bool) [][]byte {
 
 func TestExecutionModelSequences(t *testing.T) {
 	for _, parallel := range []bool{false, true} {
-		for _, kind := range []string{"memory", "sqlite"} {
+		for _, kind := range []string{"memory", "file"} {
 			for i, data := range seeds(parallel) {
 				t.Run(fmt.Sprintf("parallel=%t/%s/seed=%d", parallel, kind, i), func(t *testing.T) { runSequence(t, parallel, kind, data, i >= 3) })
 			}

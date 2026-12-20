@@ -10,7 +10,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestStaticNodeTimeoutWithFailInvocation(t *testing.T) {
@@ -229,9 +229,9 @@ func (s *rejectTimeoutStore) Commit(ctx context.Context, expected uint64, change
 	return s.Store.Commit(ctx, expected, change)
 }
 
-func TestTimeoutPersistenceWithSQLite(t *testing.T) {
+func TestTimeoutPersistenceWithFileStore(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "timeout_test.db")
-	store, err := sqlite.Open(context.Background(), dbPath, checkpoint.JSON[int]{})
+	store, err := filestore.Open(context.Background(), dbPath, checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,13 +282,13 @@ func TestTimeoutPersistenceWithSQLite(t *testing.T) {
 	rejectStore := &rejectTimeoutStore{Store: store}
 	rejectStore.reject.Store(true)
 
-	_, res, err := runner.Start(context.Background(), "sqlite-timeout-run", 100, rejectStore, graph.Options{MaxConcurrency: 2})
+	_, res, err := runner.Start(context.Background(), "file-timeout-run", 100, rejectStore, graph.Options{MaxConcurrency: 2})
 	if !errors.Is(err, graph.ErrConflict) {
 		t.Fatalf("expected ErrConflict from rejected join commit, got: %+v, %v", res, err)
 	}
 
 	// Verify loaded checkpoint has Error and Timeout persisted
-	cp, err := store.Load(context.Background(), "sqlite-timeout-run")
+	cp, err := store.Load(context.Background(), "file-timeout-run")
 	if err != nil {
 		t.Fatalf("load failed: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestTimeoutPersistenceWithSQLite(t *testing.T) {
 		}
 	}
 	if failedInv == nil {
-		t.Fatalf("missing failed invocation in sqlite checkpoint: %+v", cp.Invocations)
+		t.Fatalf("missing failed invocation in file checkpoint: %+v", cp.Invocations)
 	}
 	var failedGroup *graph.ActivationGroup
 	for i := range cp.Groups {
@@ -321,7 +321,7 @@ func TestTimeoutPersistenceWithSQLite(t *testing.T) {
 	}
 
 	// Replay recovery
-	_, recovered, err := runner.Recover(context.Background(), "sqlite-timeout-run", nil, rejectStore, graph.Options{MaxConcurrency: 2})
+	_, recovered, err := runner.Recover(context.Background(), "file-timeout-run", nil, rejectStore, graph.Options{MaxConcurrency: 2})
 	if err != nil || recovered.Status != graph.StatusCompletedWithFailures || recovered.Final == nil || *recovered.Final != 115 {
 		t.Fatalf("recover failed: %+v, %v", recovered, err)
 	}

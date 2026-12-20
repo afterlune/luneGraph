@@ -12,7 +12,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 var errStore = errors.New("injected store error")
@@ -28,7 +28,7 @@ type faultStore[S any] struct {
 	steps  uint64
 	inputs uint64
 	path   string
-	disk   *sqlite.Store[S]
+	disk   *filestore.Store[S]
 }
 
 func openStore[S any](t testing.TB, kind string, oracle checkpointOracle[S], clone graph.Clone[S], c *controller) *faultStore[S] {
@@ -62,7 +62,7 @@ func (s *faultStore[S]) reopen(t testing.TB) {
 		}
 		s.disk = nil
 	}
-	disk, err := sqlite.Open(context.Background(), s.path, checkpoint.JSON[S]{})
+	disk, err := filestore.Open(context.Background(), s.path, checkpoint.JSON[S]{})
 	if err != nil {
 		t.Fatal(err)
 	}

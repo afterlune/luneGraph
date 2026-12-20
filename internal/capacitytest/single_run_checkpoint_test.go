@@ -124,7 +124,7 @@ func assertSingleRunCheckpoint(t testing.TB, cp graph.Checkpoint[state], waiters
 }
 
 func TestSingleRunCheckpointFixture(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			const waiters = 32
 			runner, position, tickID := singleRunCheckpoint(t, waiters)
@@ -238,7 +238,7 @@ func TestWarmAdvanceAvoidsFullLoadAndUnchangedStateClone(t *testing.T) {
 }
 
 func BenchmarkSingleRunCheckpoint(b *testing.B) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, waiters := range []int{32, 256, 2048} {
 			for _, mode := range []string{"load", "cold-recover", "warm-advance", "checkpoint"} {
 				b.Run(fmt.Sprintf("storage=%s/waiters=%d/mode=%s", kind, waiters, mode), func(b *testing.B) {

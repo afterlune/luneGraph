@@ -2,7 +2,6 @@ package capacitytest
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +13,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, callers int) {
@@ -22,30 +21,21 @@ func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, ca
 	ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer stop()
 	var store graph.Store[state]
-	var disk *sqlite.Store[state]
-	var db *sql.DB
+	var disk *filestore.Store[state]
 	var path string
-	if kind == "sqlite" {
-		path = filepath.Join(t.TempDir(), "lifecycle.db")
+	if kind == "file" {
+		path = filepath.Join(t.TempDir(), "lifecycle.store")
 		var err error
-		disk, err = sqlite.Open(ctx, path, checkpoint.JSON[state]{})
+		disk, err = filestore.Open(ctx, path, checkpoint.JSON[state]{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		store = disk
 		t.Cleanup(func() {
-			if db != nil {
-				db.Close()
-			}
 			if disk != nil {
 				disk.Close()
 			}
 		})
-		db, err = sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		db.SetMaxOpenConns(1)
 	} else {
 		store = openStore(t, kind)
 	}
@@ -137,12 +127,9 @@ func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, ca
 			}
 		}
 		s := storageSample{Round: round + 1, Created: (round + 1) * batch, Deleted: deleted, Retained: (round+1)*batch - deleted, CreateMS: createMS, DeleteMS: deleteMS, Resources: resources(true)}
-		if db != nil {
-			if err := sampleStorage(ctx, path, db, &s); err != nil {
+		if disk != nil {
+			if err := sampleStorage(path, &s); err != nil {
 				t.Fatal(err)
-			}
-			if s.Rows != int64(s.Retained+paused) {
-				t.Fatal("incorrect row count", s)
 			}
 		}
 		data, err := json.Marshal(s)
@@ -151,11 +138,7 @@ func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, ca
 		}
 		t.Log(string(data))
 	}
-	if db != nil {
-		if err := db.Close(); err != nil {
-			t.Fatal(err)
-		}
-		db = nil
+	if disk != nil {
 		if err := disk.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -164,13 +147,9 @@ func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, ca
 		if err != nil {
 			t.Fatal(err)
 		}
-		wal, err := fileBytes(path + "-wal")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("after_all_connections_close database_bytes=%d wal_bytes=%d", main, wal)
+		t.Logf("after_close database_bytes=%d", main)
 		var errOpen error
-		disk, errOpen = sqlite.Open(ctx, path, checkpoint.JSON[state]{})
+		disk, errOpen = filestore.Open(ctx, path, checkpoint.JSON[state]{})
 		if errOpen != nil {
 			t.Fatal(errOpen)
 		}
@@ -205,7 +184,7 @@ func storageLifecycle(t *testing.T, kind string, keepAll bool, rounds, batch, ca
 }
 
 func TestCapacityStorageLifecycle(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, keepAll := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/keep_all=%t", kind, keepAll), func(t *testing.T) { storageLifecycle(t, kind, keepAll, 3, 8, 2) })
 		}
@@ -217,7 +196,7 @@ func TestCapacityStorageLifecycleMeasurement(t *testing.T) {
 		t.Skip("set LUNEGRAPH_STORAGE_MEASURE=1 for 16 rounds of 64 executions")
 	}
 	t.Logf("Go=%s OS=%s arch=%s GOMAXPROCS=%d rounds=16 batch=64 callers=8 paused=16", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0))
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, keepAll := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/keep_all=%t", kind, keepAll), func(t *testing.T) { storageLifecycle(t, kind, keepAll, 16, 64, 8) })
 		}

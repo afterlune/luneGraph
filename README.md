@@ -6,12 +6,17 @@ handles scheduling, branches, joins, waiting and recovery. Models, tools,
 permissions and agent policy belong to applications.
 
 **Current changes are unreleased.** Checkpoint format 9 rejects earlier formats
-without automatic migration; SQLite schema 2 remains in use. See
+without automatic migration. Built-in SQLite persistence (`checkpoint/sqlite`) and
+the `modernc.org/sqlite` dependency have been removed so the entire module uses
+only the Go standard library. See
 [CHANGELOG](CHANGELOG.md), [execution contract](docs/execution-semantics.md),
-and [Store guide](docs/store-implementation.md). Requires Go 1.26.5 or newer.
+and [Store guide](docs/store-implementation.md). Requires Go 1.27.5 or newer.
 
-The standard-library core is imported as `graph` from
-`github.com/afterlune/luneGraph`. Optional SQLite persistence uses modernc.org/sqlite.
+The entire module uses only the Go standard library with zero third-party
+dependencies. The core is imported as `graph` from
+`github.com/afterlune/luneGraph`. Persistence is database-agnostic via
+`graph.Store[S]`; built-in `checkpoint` provides `StateCodec[S]`, validation
+helpers, `checkpoint/memory`, and the `checkpoint/storetest` contract suite.
 Implementation is separated into internal/definition, internal/executor,
 internal/model and internal/observation. The execution engine uses a cache-friendly
 Compressed Sparse Row (CSR) layout with one compiled edge slice. Compilation resolves
@@ -215,9 +220,8 @@ precedence over cancellation detected after Load. A valid post-load cancelled
 position can return a handle for later use, without executing callbacks.
 
 ```go
-store, err := sqlite.Open(ctx, "runs.db", checkpoint.JSON[State]{})
+store, err := memory.New(cloneState) // or your own graph.Store[State] backend
 if err != nil { return err }
-defer store.Close()
 execution, result, err := runner.Start(ctx, "run-1", initial, store, graph.Options{})
 // Reopen with the same graph definition and DefinitionID in another process:
 execution, result, err = runner.Recover(ctx, "run-1", inputs, store, graph.Options{})
@@ -225,10 +229,11 @@ execution, result, err = runner.Recover(ctx, "run-1", inputs, store, graph.Optio
 result, err = execution.Advance(ctx, moreInputs, graph.Options{})
 ```
 
-Import `checkpoint` and `checkpoint/sqlite` from the module's corresponding
-subpackages. SQLite requires an existing parent directory. Its StateCodec[S]
-encodes S only; execution metadata is stored separately. Memory Store is in
-checkpoint/memory and requires an independent-copy Clone.
+Import `checkpoint`, `checkpoint/memory`, and `checkpoint/storetest` from the
+module's corresponding subpackages. Custom persistent Stores can reuse
+`checkpoint.StateCodec[S]` (which encodes `S` only; execution metadata is stored
+separately) and the `checkpoint.Validate*` / `checkpoint.ValidName` helpers.
+Memory Store is in `checkpoint/memory` and requires an independent-copy Clone.
 
 Store.Commit(expectedRevision, Change[S]) atomically applies changed records.
 Custom Stores implement Create, Load, LoadHeader, Commit and single-run Delete;
@@ -252,8 +257,9 @@ shows transactional receipts.
 
 Local branch error messages remain in their activation until it settles; terminal
 failure messages and panic stacks remain in the terminal checkpoint. Return errors
-whose text is suitable for persistence and logging. SQLite stores this metadata as
-plain JSON independently of StateCodec; encrypting S alone does not encrypt it.
+whose text is suitable for persistence and logging. Persistent backends typically
+store this metadata as plain JSON independently of StateCodec; encrypting S alone
+does not encrypt it.
 
 FailInvocation is the default: local failure can produce nil error and
 StatusCompletedWithFailures. FailGroup removes its activation subtree; at the
@@ -336,7 +342,7 @@ are deterministic and independent of node names, and labels are escaped.
 - [Effect receipts](examples/effects): effects, uncertain outcomes and replay.
 - [Offline Team](examples/team): an injected `ModelAdapter` registry lets the
   Lead assign tasks to different model IDs; a Planner can recursively delegate,
-  Workers aggregate partial results, and approval resumes after SQLite recovery.
+  Workers aggregate partial results, and approval resumes after local file recovery.
   The default adapters are deterministic and make no external LLM calls. An
   optional DeepSeek Flash provider uses Chat Completions with JSON Output; a
   registry mode can combine DeepSeek and OpenAI Responses adapters.

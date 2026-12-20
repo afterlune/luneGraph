@@ -170,11 +170,11 @@ func runNestedSequenceTarget(t testing.TB, kind string, data []byte, requireFaul
 				outerJoinCallID = outer.CallID
 				rejectedOuterRequest = req
 				outerJoinBase = c.requestCounts()
-				if kind == "sqlite" {
+				if kind == "file" {
 					store.reopen(t)
 					reopened, err := store.Load(ctx, "model-run")
 					if err != nil || !reflect.DeepEqual(beforeFault, reopened) {
-						t.Fatalf("outer conflict position changed after SQLite reopen: %v", err)
+						t.Fatalf("outer conflict position changed after file store reopen: %v", err)
 					}
 				}
 			}
@@ -213,17 +213,17 @@ func runNestedSequenceTarget(t testing.TB, kind string, data []byte, requireFaul
 				c.mu.Unlock()
 			}
 			fired = true
-			if kind == "sqlite" {
+			if kind == "file" {
 				store.reopen(t)
 				reloaded, err := store.Load(ctx, "model-run")
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := m.check(reloaded); err != nil {
-					t.Fatalf("nested SQLite reopen: %v", err)
+					t.Fatalf("nested file store reopen: %v", err)
 				}
 				if !reflect.DeepEqual(loaded, reloaded) {
-					t.Fatal("nested SQLite reopen changed checkpoint")
+					t.Fatal("nested file store reopen changed checkpoint")
 				}
 			}
 		}
@@ -331,7 +331,7 @@ func runNestedSequenceTarget(t testing.TB, kind string, data []byte, requireFaul
 }
 
 func TestNestedExecutionModelSequences(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for width := byte(0); width < 2; width++ {
 			for failure := byte(0); failure < 4; failure++ {
 				for config := byte(0); config < 4; config++ {
@@ -344,7 +344,7 @@ func TestNestedExecutionModelSequences(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for i, data := range nestedSeeds(false)[8:] {
 			name := fmt.Sprintf("%s/fault=%d", kind, i)
 			if i == 7 {
@@ -356,7 +356,7 @@ func TestNestedExecutionModelSequences(t *testing.T) {
 }
 
 func TestOuterJoinCommitConflictPreservesInnerWork(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			// Finish one normal round, then target the outerjoin change by the
 			// deleted activation's JoinNode. Commit order is not the selector.

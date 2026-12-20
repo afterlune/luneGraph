@@ -16,7 +16,7 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type teamTask struct {
@@ -184,10 +184,10 @@ func TestDynamicTeamFanOutAndRecursiveWorker(t *testing.T) {
 	}
 }
 
-func TestDynamicTeamFanOutSQLiteRecovery(t *testing.T) {
+func TestDynamicTeamFanOutFileRecovery(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "team.db")
-	store, err := sqlite.Open(ctx, dbPath, checkpoint.JSON[teamState]{})
+	store, err := filestore.Open(ctx, dbPath, checkpoint.JSON[teamState]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestDynamicTeamFanOutSQLiteRecovery(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err = sqlite.Open(ctx, dbPath, checkpoint.JSON[teamState]{})
+	store, err = filestore.Open(ctx, dbPath, checkpoint.JSON[teamState]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestDynamicFanOutRejectsIDOverflowBeforeBranchCloning(t *testing.T) {
 }
 
 func TestDynamicRepeatedTargetsSurviveStoreReload(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			r := dynamicValidationRunner(t, true, graph.ValueClone[int], []string{"worker", "worker", "worker", "worker"})
 			store := dynamicRetryStore(t, kind)
@@ -423,7 +423,7 @@ func TestDynamicRepeatedTargetsSurviveStoreReload(t *testing.T) {
 }
 
 func TestDynamicMergeParentCloneFailureKeepsCommittedChildren(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			var failParentClone atomic.Bool
 			var workerCalls, mergeCalls atomic.Int32
@@ -546,7 +546,7 @@ func dynamicRetryStore(t *testing.T, kind string) graph.Store[int] {
 		}
 		return store
 	}
-	store, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "retry.db"), checkpoint.JSON[int]{})
+	store, err := filestore.Open(context.Background(), filepath.Join(t.TempDir(), "retry.db"), checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func dynamicRetryStore(t *testing.T, kind string) graph.Store[int] {
 }
 
 func TestDynamicFanOutRejectedMergeReplaysOnlyMerge(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			var workers atomic.Int32
 			mergeCalls := make(chan graph.CallInfo, 2)
@@ -653,7 +653,7 @@ func tolerantStore(t *testing.T, kind string) graph.Store[tolerantTestState] {
 		}
 		return store
 	}
-	store, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "tolerant.db"), checkpoint.JSON[tolerantTestState]{})
+	store, err := filestore.Open(context.Background(), filepath.Join(t.TempDir(), "tolerant.db"), checkpoint.JSON[tolerantTestState]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func tolerantStore(t *testing.T, kind string) graph.Store[tolerantTestState] {
 }
 
 func TestDynamicFanOutTolerantJoinWithPartialFailures(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			var mergeResults []graph.BranchResult[tolerantTestState]
 			mergeCalls := make(chan graph.CallInfo, 4)
@@ -831,7 +831,7 @@ func TestDynamicFanOutTolerantJoinWithPartialFailures(t *testing.T) {
 }
 
 func TestUnjoinedFanOutZeroBranchNestedIDExhaustionAndJoinContrast(t *testing.T) {
-	for _, storage := range []string{"no-store", "memory", "sqlite"} {
+	for _, storage := range []string{"no-store", "memory", "file"} {
 		t.Run("top-level-zero-branch/"+storage, func(t *testing.T) {
 			g := graph.New[int]("dispatch")
 			node(t, g, "dispatch", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
@@ -1055,7 +1055,7 @@ func TestUnjoinedFanOutSingleAndRepeatedTargetsRecoverResumeForkAndRejectComplet
 					if err != nil {
 						t.Fatal(err)
 					}
-					store := dynamicRetryStore(t, "sqlite")
+					store := dynamicRetryStore(t, "file")
 					exec, waitRes, err := r.Start(context.Background(), "unjoined-pause", 10, store, graph.Options{MaxConcurrency: 2})
 					if err != nil || waitRes.Status != graph.StatusWaiting {
 						t.Fatalf("start = %+v, %v", waitRes, err)

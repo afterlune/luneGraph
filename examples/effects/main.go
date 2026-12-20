@@ -13,8 +13,8 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
 	"github.com/afterlune/luneGraph/examples/effects/internal/ledger"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func main() {
@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) (err
 	if strings.EqualFold(cpPath, effectPath) {
 		return errors.New("checkpoint and effect databases must use separate files")
 	}
-	store, err := sqlite.Open(ctx, cpPath, checkpoint.JSON[state]{})
+	store, err := filestore.Open(ctx, cpPath, checkpoint.JSON[state]{})
 	if err != nil {
 		return err
 	}

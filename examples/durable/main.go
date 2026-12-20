@@ -13,7 +13,6 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
 	"github.com/afterlune/luneGraph/observe"
 )
 
@@ -33,7 +32,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) (err
 	command := args[0]
 	flags := flag.NewFlagSet("durable "+command, flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
-	dbPath := flags.String("db", "runs.db", "checkpoint database path (parent directory must exist)")
+	dbPath := flags.String("db", "runs.store", "checkpoint file path (parent directory must exist)")
 	runID := flags.String("run", "demo", "execution ID")
 	observed := flags.Bool("observe", false, "write execution events to stderr")
 	var value int
@@ -50,7 +49,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) (err
 	if err != nil {
 		return err
 	}
-	store, err := sqlite.Open(ctx, *dbPath, checkpoint.JSON[state]{})
+	store, err := openFileStore(ctx, *dbPath, checkpoint.JSON[state]{})
 	if err != nil {
 		return err
 	}

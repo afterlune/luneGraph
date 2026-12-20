@@ -8,7 +8,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 type rejectGroupFailureStore struct {
@@ -27,7 +27,7 @@ func (s *rejectGroupFailureStore) Commit(ctx context.Context, expected uint64, c
 }
 
 func TestNestedGroupFailureMessageSurvivesConflictAndReopen(t *testing.T) {
-	for _, storage := range []string{"memory", "sqlite"} {
+	for _, storage := range []string{"memory", "file"} {
 		for _, origin := range []string{"node", "merge"} {
 			t.Run(storage+"/"+origin, func(t *testing.T) {
 				ctx := context.Background()
@@ -84,11 +84,11 @@ func TestNestedGroupFailureMessageSurvivesConflictAndReopen(t *testing.T) {
 				}
 				runner := intRunner(t, g)
 				var raw graph.Store[int] = newMemoryStore(t)
-				var sqlStore *sqlite.Store[int]
+				var sqlStore *filestore.Store[int]
 				dbPath := filepath.Join(t.TempDir(), "runs.db")
-				if storage == "sqlite" {
+				if storage == "file" {
 					var err error
-					sqlStore, err = sqlite.Open(ctx, dbPath, checkpoint.JSON[int]{})
+					sqlStore, err = filestore.Open(ctx, dbPath, checkpoint.JSON[int]{})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -127,7 +127,7 @@ func TestNestedGroupFailureMessageSurvivesConflictAndReopen(t *testing.T) {
 					if err := sqlStore.Close(); err != nil {
 						t.Fatal(err)
 					}
-					sqlStore, err = sqlite.Open(ctx, dbPath, checkpoint.JSON[int]{})
+					sqlStore, err = filestore.Open(ctx, dbPath, checkpoint.JSON[int]{})
 					if err != nil {
 						t.Fatal(err)
 					}

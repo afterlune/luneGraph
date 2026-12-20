@@ -9,7 +9,7 @@ import (
 )
 
 func TestNestedPopulationAcrossRecoveryBudgets(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, concurrency := range []int{1, 8} {
 			t.Run(kind+"/concurrency="+strconv.Itoa(concurrency), func(t *testing.T) {
 				r, store := nestedPopulation(t, 8), openStore(t, kind)

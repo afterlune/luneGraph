@@ -10,12 +10,12 @@ import (
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
 	"github.com/afterlune/luneGraph/checkpoint/memory"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestStoreTerminalOwnershipAndCreateShape(t *testing.T) {
 	ctx := context.Background()
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			var store graph.Store[map[string]int]
 			if kind == "memory" {
@@ -25,7 +25,7 @@ func TestStoreTerminalOwnershipAndCreateShape(t *testing.T) {
 				}
 				store = s
 			} else {
-				s, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "owned.db"), checkpoint.JSON[map[string]int]{})
+				s, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "owned.store"), checkpoint.JSON[map[string]int]{})
 				if err != nil {
 					t.Fatal(err)
 				}

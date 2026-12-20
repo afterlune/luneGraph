@@ -30,7 +30,7 @@ func submitIdentityInputs(r *graph.Runner[int], e *graph.Execution[int], store g
 }
 
 func TestResumeInputMatchesOriginalWait(t *testing.T) {
-	for _, kind := range []string{"none", "memory", "sqlite"} {
+	for _, kind := range []string{"none", "memory", "file"} {
 		for _, entry := range []string{"advance", "resume", "recover"} {
 			if kind == "none" && entry == "recover" {
 				continue
@@ -98,7 +98,7 @@ func TestResumeInputMatchesOriginalWait(t *testing.T) {
 }
 
 func TestResumeBatchRejectsBeforeApply(t *testing.T) {
-	for _, kind := range []string{"none", "memory", "sqlite"} {
+	for _, kind := range []string{"none", "memory", "file"} {
 		for _, entry := range []string{"advance", "resume", "recover"} {
 			if kind == "none" && entry == "recover" {
 				continue

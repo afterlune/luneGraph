@@ -250,8 +250,9 @@ Apply uses the suspending node's policy.
 
 Branch error text, terminal Failure.Message and Failure.PanicStack are durable
 metadata. Applications must return errors whose messages are suitable for
-persistence. SQLite serializes this metadata as plain JSON; StateCodec encodes
-S only and does not encrypt or redact metadata. No growing failure history is kept.
+persistence. Persistent backends commonly serialize this metadata as plain JSON;
+StateCodec encodes S only and does not encrypt or redact metadata. No growing
+failure history is kept.
 
 Status describes this call, not necessarily the execution's lifetime:
 
@@ -323,11 +324,10 @@ or clearing HadLocalFailures. Stores check basic headers/change shape; Runner
 also validates topology against the definition. Writes own independent state and
 structural copies; Load returns an independent full checkpoint.
 
-Memory clones changed states only. SQLite schema 2 separates header, invocations
-and groups; changes commit in one transaction and Load uses a consistent read
-transaction. SQLite uses WAL, synchronous=FULL and one connection. StateCodec[S]
-encodes S only; SQLite owns scheduling metadata. JSON[S] requires JSON-preserving
-state; custom codecs support concurrent use.
+Memory clones changed states only. Persistent Store backends separate header,
+invocations and groups, commit changes atomically and load a consistent
+snapshot. StateCodec[S] encodes S only; the Store owns scheduling metadata.
+JSON[S] requires JSON-preserving state; custom codecs support concurrent use.
 
 ErrConflict guarantees no write. Other Store errors, including context errors,
 can be uncertain. Reload rather than retrying an obsolete candidate. There is
@@ -335,14 +335,10 @@ no automatic Store retry or distributed lease.
 
 Delete removes one run and reports ErrNotFound when missing. Callers own
 quiescence and retention; do not reuse IDs while old owners can address them.
-Repeated Delete calls do not form an atomic multi-run operation. Deletion makes
-SQLite pages reusable, without guaranteeing immediate file shrink.
+Repeated Delete calls do not form an atomic multi-run operation.
 
-Format 9 rejects format-8 checkpoints and older versions. SQLite schema 2
-remains unchanged with no table schema modifications: new format-9 runs can be
-created in an existing schema-2 database while in-flight format-8 runs require
-their matching runtime. No automatic migration or compatibility runner is
-supplied.
+Format 9 rejects format-8 checkpoints and older versions. No automatic migration
+or compatibility runner is supplied.
 DefinitionID remains an application controlled definition identity; change it for
 incompatible graphs.
 

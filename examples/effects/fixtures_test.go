@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"strconv"
 	"testing"
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
 	"github.com/afterlune/luneGraph/examples/effects/internal/ledger"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func check(t *testing.T, err error) {
@@ -20,13 +19,13 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func openFixture(t *testing.T) (*sqlite.Store[state], *ledger.Ledger, string) {
+func openFixture(t *testing.T) (*filestore.Store[state], *ledger.Ledger, string) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := sqlite.Open(context.Background(), filepath.Join(dir, "runs.db"), checkpoint.JSON[state]{})
+	store, err := filestore.Open(context.Background(), filepath.Join(dir, "runs.store"), checkpoint.JSON[state]{})
 	check(t, err)
 	t.Cleanup(func() { check(t, store.Close()) })
-	path := filepath.Join(dir, "effects.db")
+	path := filepath.Join(dir, "effects.json")
 	l, err := ledger.Open(context.Background(), path)
 	check(t, err)
 	t.Cleanup(func() { check(t, l.Close()) })
@@ -35,12 +34,11 @@ func openFixture(t *testing.T) (*sqlite.Store[state], *ledger.Ledger, string) {
 
 func assertEffects(t *testing.T, path string, wantValue, wantReceipts int64) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	l, err := ledger.Open(context.Background(), path)
 	check(t, err)
-	defer db.Close()
-	var value, receipts int64
-	check(t, db.QueryRow("SELECT value FROM counters WHERE namespace=?", namespace).Scan(&value))
-	check(t, db.QueryRow("SELECT count(*) FROM receipts WHERE namespace=?", namespace).Scan(&receipts))
+	defer l.Close()
+	value, receipts, err := l.Inspect(context.Background(), namespace)
+	check(t, err)
 	if value != wantValue || receipts != wantReceipts {
 		t.Fatalf("effects: value=%d receipts=%d; want %d/%d", value, receipts, wantValue, wantReceipts)
 	}

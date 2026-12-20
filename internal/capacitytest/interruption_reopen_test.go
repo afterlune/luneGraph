@@ -9,15 +9,15 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
-func TestCapacityInterruptionSQLiteReopenFreshRunner(t *testing.T) {
+func TestCapacityInterruptionFileReopenFreshRunner(t *testing.T) {
 	for _, role := range []string{"node", "join", "apply"} {
 		t.Run(role, func(t *testing.T) {
 			ctx := context.Background()
 			path := filepath.Join(t.TempDir(), "runs.db")
-			store, err := sqlite.Open(ctx, path, checkpoint.JSON[state]{})
+			store, err := filestore.Open(ctx, path, checkpoint.JSON[state]{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +48,7 @@ func TestCapacityInterruptionSQLiteReopenFreshRunner(t *testing.T) {
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			store, err = sqlite.Open(ctx, path, checkpoint.JSON[state]{})
+			store, err = filestore.Open(ctx, path, checkpoint.JSON[state]{})
 			if err != nil {
 				t.Fatal(err)
 			}

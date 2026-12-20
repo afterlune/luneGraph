@@ -8,11 +8,11 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestEmptyActivationSupportsResumeRecoverAndCloneOnlyFork(t *testing.T) {
-	for _, storage := range []string{"memory", "sqlite"} {
+	for _, storage := range []string{"memory", "file"} {
 		t.Run(storage, func(t *testing.T) {
 			ctx := context.Background()
 			g := graph.New[int]("dispatch")
@@ -38,11 +38,11 @@ func TestEmptyActivationSupportsResumeRecoverAndCloneOnlyFork(t *testing.T) {
 			edge(t, g, "joined", "done")
 			runner := intRunner(t, g)
 			var store graph.Store[int] = newMemoryStore(t)
-			var sqlStore *sqlite.Store[int]
+			var sqlStore *filestore.Store[int]
 			path := filepath.Join(t.TempDir(), "runs.db")
-			if storage == "sqlite" {
+			if storage == "file" {
 				var err error
-				sqlStore, err = sqlite.Open(ctx, path, checkpoint.JSON[int]{})
+				sqlStore, err = filestore.Open(ctx, path, checkpoint.JSON[int]{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -73,7 +73,7 @@ func TestEmptyActivationSupportsResumeRecoverAndCloneOnlyFork(t *testing.T) {
 				if err := sqlStore.Close(); err != nil {
 					t.Fatal(err)
 				}
-				sqlStore, err = sqlite.Open(ctx, path, checkpoint.JSON[int]{})
+				sqlStore, err = filestore.Open(ctx, path, checkpoint.JSON[int]{})
 				if err != nil {
 					t.Fatal(err)
 				}

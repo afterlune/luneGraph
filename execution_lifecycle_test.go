@@ -9,11 +9,11 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestAdvanceRejectsEveryTerminalWithAndWithoutStore(t *testing.T) {
-	for _, storage := range []string{"none", "memory", "sqlite"} {
+	for _, storage := range []string{"none", "memory", "file"} {
 		for _, outcome := range []string{"success", "local failure", "execution failure"} {
 			t.Run(storage+"/"+outcome, func(t *testing.T) {
 				ctx := context.Background()
@@ -21,8 +21,8 @@ func TestAdvanceRejectsEveryTerminalWithAndWithoutStore(t *testing.T) {
 				switch storage {
 				case "memory":
 					store = newMemoryStore(t)
-				case "sqlite":
-					s, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
+				case "file":
+					s, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "runs.db"), checkpoint.JSON[int]{})
 					if err != nil {
 						t.Fatal(err)
 					}

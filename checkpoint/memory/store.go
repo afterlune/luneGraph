@@ -8,7 +8,6 @@ import (
 	"fmt"
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/internal/model"
 	"slices"
 	"sync"
 )
@@ -39,13 +38,13 @@ func (s *Store[S]) Create(ctx context.Context, cp graph.Checkpoint[S]) error {
 	if s == nil {
 		return errors.New("store is nil")
 	}
-	if err := model.ValidateCheckpointHeader(cp); err != nil {
+	if err := checkpoint.ValidateCheckpointHeader(cp); err != nil {
 		return err
 	}
 	if cp.Revision != 1 {
 		return graph.ErrInvalidCheckpoint
 	}
-	if err := model.ValidateChange(0, cp.Change()); err != nil {
+	if err := checkpoint.ValidateChange(0, cp.Change()); err != nil {
 		return err
 	}
 	copied, err := cp.Clone(s.clone)
@@ -122,7 +121,7 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	if s == nil {
 		return errors.New("store is nil")
 	}
-	if err := model.ValidateChange(expected, c); err != nil {
+	if err := checkpoint.ValidateChange(expected, c); err != nil {
 		return err
 	}
 	owned, err := c.Clone(s.clone)
@@ -138,7 +137,7 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	if !ok || rec.header.Revision != expected {
 		return graph.ErrConflict
 	}
-	if err := model.ValidateAdvance(rec.header.Header(), c.Header); err != nil {
+	if err := checkpoint.ValidateAdvance(rec.header.Header(), c.Header); err != nil {
 		return err
 	}
 	rec.header = owned.Checkpoint()
@@ -206,7 +205,7 @@ func (s *Store[S]) Delete(ctx context.Context, id string) error {
 	if s == nil {
 		return errors.New("store is nil")
 	}
-	if !model.ValidName(id) {
+	if !checkpoint.ValidName(id) {
 		return errors.New("invalid run ID")
 	}
 	s.mu.Lock()

@@ -15,7 +15,7 @@ var ErrCorrupt = errors.New("corrupt checkpoint")
 
 // StateCodec encodes application state and must support concurrent calls.
 // Append must append to, and not retain, dst or its returned slice. Unmarshal
-// returns an independent state. SQLite owns execution metadata and callback IDs.
+// returns an independent state. Store backends own execution metadata and callback IDs.
 type StateCodec[S any] interface {
 	Append(dst []byte, value S) ([]byte, error)
 	Unmarshal([]byte) (S, error)

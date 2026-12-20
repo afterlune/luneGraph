@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -24,7 +25,8 @@ func openTest(t *testing.T, path string) *Ledger {
 }
 
 func TestReplayAndIsolation(t *testing.T) {
-	l := openTest(t, filepath.Join(t.TempDir(), "effects.db"))
+	path := filepath.Join(t.TempDir(), "effects.json")
+	l := openTest(t, path)
 	ctx := context.Background()
 	key := Key{"v1", "run", "call"}
 	for _, request := range []struct {
@@ -42,38 +44,60 @@ func TestReplayAndIsolation(t *testing.T) {
 	if _, err := l.Add(ctx, key, 8); !errors.Is(err, ErrRequestMismatch) {
 		t.Fatalf("mismatched replay: %v", err)
 	}
-	var value, receipts int64
-	if err := l.db.QueryRow("SELECT value FROM counters WHERE namespace='v1'").Scan(&value); err != nil {
-		t.Fatal(err)
+	value, receipts, err := l.Inspect(ctx, "v1")
+	if err != nil || value != 6 || receipts != 3 {
+		t.Fatalf("value=%d receipts=%d err=%v", value, receipts, err)
 	}
-	if err := l.db.QueryRow("SELECT count(*) FROM receipts WHERE namespace='v1'").Scan(&receipts); err != nil {
-		t.Fatal(err)
-	}
-	if value != 6 || receipts != 3 {
-		t.Fatalf("value=%d receipts=%d", value, receipts)
+	reopened := openTest(t, path)
+	value, receipts, err = reopened.Inspect(ctx, "v1")
+	if err != nil || value != 6 || receipts != 3 {
+		t.Fatalf("reopened value=%d receipts=%d err=%v", value, receipts, err)
 	}
 }
 
 func TestOpenRejectsInvalidPathsAndInitializationFailures(t *testing.T) {
 	ctx := context.Background()
-	for _, path := range []string{"", "  ", ":memory:", "file:effects.db"} {
+	if _, err := Open(nil, "effects.json"); err == nil {
+		t.Fatal("Open accepted nil context")
+	}
+	for _, path := range []string{"", "  ", ":memory:", "file:effects.json"} {
 		if _, err := Open(ctx, path); err == nil {
 			t.Errorf("Open accepted path %q", path)
 		}
 	}
-	missingParent := filepath.Join(t.TempDir(), "missing", "effects.db")
+	missingParent := filepath.Join(t.TempDir(), "missing", "effects.json")
 	if _, err := Open(ctx, missingParent); err == nil {
 		t.Fatal("Open accepted a path with a missing parent directory")
 	}
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, filepath.Join(notDir, "effects.json")); err == nil {
+		t.Fatal("Open accepted a non-directory parent")
+	}
+	corrupt := filepath.Join(t.TempDir(), "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, corrupt); err == nil {
+		t.Fatal("Open accepted corrupt ledger file")
+	}
+	if _, err := Open(ctx, t.TempDir()); err == nil {
+		t.Fatal("Open accepted directory path")
+	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := Open(canceled, filepath.Join(t.TempDir(), "canceled.db")); !errors.Is(err, context.Canceled) {
+	if _, err := Open(canceled, filepath.Join(t.TempDir(), "canceled.json")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Open with canceled context = %v", err)
 	}
 }
 
 func TestAddRejectsIncompleteReceiptKeys(t *testing.T) {
-	l := openTest(t, filepath.Join(t.TempDir(), "effects.db"))
+	l := openTest(t, filepath.Join(t.TempDir(), "effects.json"))
+	if _, err := l.Add(nil, Key{"v1", "run", "call"}, 1); err == nil {
+		t.Fatal("Add accepted nil context")
+	}
 	for _, key := range []Key{
 		{},
 		{RunID: "run", CallID: "call"},
@@ -86,8 +110,8 @@ func TestAddRejectsIncompleteReceiptKeys(t *testing.T) {
 	}
 }
 
-func TestConcurrentDuplicateAcrossConnections(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "effects.db")
+func TestConcurrentDuplicateAcrossHandles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "effects.json")
 	ledgers := []*Ledger{openTest(t, path), openTest(t, path)}
 	var wg sync.WaitGroup
 	for i := range 32 {
@@ -99,78 +123,36 @@ func TestConcurrentDuplicateAcrossConnections(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	var value, receipts int64
-	if err := ledgers[0].db.QueryRow("SELECT value FROM counters WHERE namespace='v1'").Scan(&value); err != nil {
-		t.Fatal(err)
-	}
-	if err := ledgers[0].db.QueryRow("SELECT count(*) FROM receipts").Scan(&receipts); err != nil {
-		t.Fatal(err)
-	}
-	if value != 7 || receipts != 1 {
-		t.Fatalf("value=%d receipts=%d", value, receipts)
+	value, receipts, err := ledgers[0].Inspect(context.Background(), "v1")
+	if err != nil || value != 7 || receipts != 1 {
+		t.Fatalf("value=%d receipts=%d err=%v", value, receipts, err)
 	}
 }
 
-func TestReceiptFailureRollsBackCounter(t *testing.T) {
-	l := openTest(t, filepath.Join(t.TempDir(), "effects.db"))
+func TestWriteFailureRollsBackCounterAndReceipt(t *testing.T) {
+	l := openTest(t, filepath.Join(t.TempDir(), "effects.json"))
 	ctx := context.Background()
 	if _, err := l.Add(ctx, Key{"v1", "run", "first"}, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.db.Exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT,'receipt failure'); END`); err != nil {
-		t.Fatal(err)
-	}
+	writeErr := errors.New("write failure")
+	l.beforeWrite = func() error { return writeErr }
 	key := Key{"v1", "run", "second"}
-	if _, err := l.Add(ctx, key, 5); err == nil {
-		t.Fatal("receipt write succeeded")
+	if _, err := l.Add(ctx, key, 5); !errors.Is(err, writeErr) {
+		t.Fatalf("write failure = %v, want %v", err, writeErr)
 	}
-	var value, receipts int64
-	if err := l.db.QueryRow("SELECT value FROM counters WHERE namespace='v1'").Scan(&value); err != nil {
-		t.Fatal(err)
+	value, receipts, err := l.Inspect(ctx, "v1")
+	if err != nil || value != 2 || receipts != 1 {
+		t.Fatalf("partial write: value=%d receipts=%d err=%v", value, receipts, err)
 	}
-	if err := l.db.QueryRow("SELECT count(*) FROM receipts").Scan(&receipts); err != nil {
-		t.Fatal(err)
-	}
-	if value != 2 || receipts != 1 {
-		t.Fatalf("partial transaction: value=%d receipts=%d", value, receipts)
-	}
-	if _, err := l.db.Exec("DROP TRIGGER reject_receipt"); err != nil {
-		t.Fatal(err)
-	}
+	l.beforeWrite = nil
 	if got, err := l.Add(ctx, key, 5); err != nil || got != 7 {
 		t.Fatalf("retry = %d, %v", got, err)
 	}
 }
 
-func TestCounterUpdateFailureRollsBackNewNamespace(t *testing.T) {
-	l := openTest(t, filepath.Join(t.TempDir(), "effects.db"))
-	if _, err := l.db.Exec(`CREATE TRIGGER reject_counter_update BEFORE UPDATE ON counters BEGIN SELECT RAISE(ABORT,'counter failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	key := Key{"v1", "run", "call"}
-	if _, err := l.Add(context.Background(), key, 5); err == nil {
-		t.Fatal("counter update failure was ignored")
-	}
-	var counters, receipts int
-	if err := l.db.QueryRow("SELECT count(*) FROM counters").Scan(&counters); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.db.QueryRow("SELECT count(*) FROM receipts").Scan(&receipts); err != nil {
-		t.Fatal(err)
-	}
-	if counters != 0 || receipts != 0 {
-		t.Fatalf("failed transaction left counters=%d receipts=%d", counters, receipts)
-	}
-	if _, err := l.db.Exec("DROP TRIGGER reject_counter_update"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := l.Add(context.Background(), key, 5); err != nil || got != 5 {
-		t.Fatalf("retry after update failure = %d, %v", got, err)
-	}
-}
-
 func TestOverflowAndCanceledRequest(t *testing.T) {
-	l := openTest(t, filepath.Join(t.TempDir(), "effects.db"))
+	l := openTest(t, filepath.Join(t.TempDir(), "effects.json"))
 	ctx := context.Background()
 	if _, err := l.Add(ctx, Key{"v1", "run", "first"}, math.MaxInt64); err != nil {
 		t.Fatal(err)
@@ -183,8 +165,14 @@ func TestOverflowAndCanceledRequest(t *testing.T) {
 	if _, err := l.Add(canceled, Key{"v1", "run", "canceled"}, -1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Add: %v", err)
 	}
-	var count int
-	if err := l.db.QueryRow("SELECT count(*) FROM receipts").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("receipts=%d, %v", count, err)
+	if _, _, err := l.Inspect(canceled, "v1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Inspect: %v", err)
+	}
+	if _, _, err := l.Inspect(nil, "v1"); err == nil {
+		t.Fatal("Inspect accepted nil context")
+	}
+	_, receipts, err := l.Inspect(ctx, "v1")
+	if err != nil || receipts != 1 {
+		t.Fatalf("receipts=%d, %v", receipts, err)
 	}
 }

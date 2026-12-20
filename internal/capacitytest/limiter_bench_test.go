@@ -13,7 +13,7 @@ import (
 // The finite workload samples resources and individual call latency, and
 // keeps setup, Store creation, seeding and final reloads outside timing.
 func BenchmarkCapacitySharedLimiter(b *testing.B) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		for _, capacity := range []int{1, 8} {
 			b.Run(fmt.Sprintf("%s/capacity=%d", kind, capacity), func(b *testing.B) {
 				p := newLimiterPopulation(b, kind, capacity)

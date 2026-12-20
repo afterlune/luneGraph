@@ -12,6 +12,10 @@ accepts only changed records. State copies belong to the Store even after the
 caller reuses its submission. `Change.Clone(copyState)` can establish ownership
 before the atomic write.
 
+The `checkpoint` package exports `ValidateCheckpointHeader`, `ValidateChange`,
+`ValidateAdvance`, and `ValidName` so custom database backends can share the
+same validation rules as `checkpoint/memory` without importing `internal/`.
+
 ## Atomic commit
 
 1. Validate context, header identity/version, expected+1 revision and change shape.
@@ -41,17 +45,19 @@ missing. Callers ensure quiescence and own retention. Store deletion does not
 implement TTL, effects cleanup, or atomic multi-run deletion. When wrapped for
 observation, single-run deletion emits OperationDelete.
 
-SQLite uses StateCodec[S]. Append must append to and not retain caller buffers;
-Unmarshal must return an independent state. Preserve all application-required
-fields. Scheduling metadata and CallIDs are handled by SQLite. Branch error messages,
-terminal failure messages and panic stacks are persisted metadata. SQLite encodes
-these as plain JSON outside StateCodec; an encrypted state codec does not encrypt
-metadata. Application errors must have text suitable for persistence. Codec
-panics are Store panics and are not recovered as callback PanicError.
+Persistent backends can use `checkpoint.StateCodec[S]`. Append must append to
+and not retain caller buffers; Unmarshal must return an independent state.
+Preserve all application-required fields. Scheduling metadata and CallIDs are
+handled by the Store. Branch error messages, terminal failure messages and panic
+stacks are persisted metadata. Backends that encode these as plain JSON outside
+StateCodec do not encrypt metadata when StateCodec encrypts S. Application
+errors must have text suitable for persistence. Codec panics are Store panics and
+are not recovered as callback PanicError.
 
 ## Verification
 
-Use the built-in Stores and internal/storetest suite as contract references.
+Use `checkpoint/memory` and the exported `checkpoint/storetest` suite
+(`storetest.Run(t, open)`) as contract references.
 Test LoadHeader consistency after commits, missing-run and cancellation errors,
 and Failure copy ownership. Also test canonical Load ordering and preservation
 of child target order, ownership after caller mutation, and writes with stale

@@ -29,7 +29,7 @@ func (s *conflictStore) Commit(ctx context.Context, revision uint64, change grap
 }
 
 func TestSharedExecutionFailureIsolation(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			store := &conflictStore{Store: openStore(t, kind)}
 			started := make(chan struct{})

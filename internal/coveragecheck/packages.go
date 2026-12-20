@@ -45,7 +45,7 @@ func productionPackages(input io.Reader) ([]string, error) {
 		}
 		// These packages provide test and verification infrastructure;
 		// all other source-bearing packages, including examples, participate.
-		if p.ImportPath == p.Module.Path+"/internal/storetest" || p.ImportPath == p.Module.Path+"/internal/coveragecheck" || p.ImportPath == p.Module.Path+"/internal/testchange" {
+		if p.ImportPath == p.Module.Path+"/checkpoint/storetest" || p.ImportPath == p.Module.Path+"/internal/coveragecheck" || p.ImportPath == p.Module.Path+"/internal/testchange" {
 			continue
 		}
 		if p.ImportPath == "" || p.Module.Path == "" {

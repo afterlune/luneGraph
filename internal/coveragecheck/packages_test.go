@@ -14,7 +14,7 @@ func TestProductionDiscoveryIncludesNewPackagesAndExamples(t *testing.T) {
 		goFile, cgoFile, main bool
 	}{
 		{"example", true, false, true}, {"example/internal/new", true, false, true}, {"example/examples/app", true, false, true},
-		{"example/internal/storetest", true, false, true}, {"example/internal/coveragecheck", true, false, true},
+		{"example/checkpoint/storetest", true, false, true}, {"example/internal/coveragecheck", true, false, true},
 		{"example/internal/capacitytest", false, false, true}, {"example/cgo", false, true, true}, {"other/dependency", true, false, false},
 	} {
 		p := packageInfo{ImportPath: tc.name}

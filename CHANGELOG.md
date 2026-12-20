@@ -4,6 +4,11 @@
 
 ### Added
 
+- Export `checkpoint.ValidateCheckpointHeader`, `checkpoint.ValidateChange`,
+  `checkpoint.ValidateAdvance`, and `checkpoint.ValidName` for external
+  `graph.Store[S]` implementations.
+- Export `checkpoint/storetest` (moved from `internal/storetest`) so custom
+  database adapters can run the shared Store contract suite.
 - Add dynamic `FanOut` and `CompleteBranch` for zero-or-more tasks, nested task
   groups, ordered branch outcomes, and tolerant joins. Joins can run early with
   a quorum or predicate and prune unfinished branches; node and Merge
@@ -97,13 +102,22 @@ create new format-9 runs without schema changes).
 - Resume inputs require the original waiting `CallID`. A mismatch is rejected
   before any continuation is applied; accepted inputs still commit individually.
 
+### Removed / Breaking
+
+- Remove built-in `checkpoint/sqlite` and the `modernc.org/sqlite` dependency so
+  `go.mod` has zero third-party dependencies. Applications supply their own
+  `graph.Store[S]` implementation for production databases; `examples/` and
+  tests now use the zero-dependency stdlib `internal/filestore` (and stdlib JSON
+  ledger in `examples/effects`).
+- Upgrade `go.mod` to Go `1.27.5`.
+
 ### Compatibility
 
 - Checkpoint format 9 rejects format 8 and earlier. There is no automatic
   checkpoint migration or compatibility runner. Finish active format-8 runs with
-  their matching runtime; existing SQLite schema-2 databases can host new
-  format-9 runs without schema changes.
-- SQLite remains at schema 2. The minimum supported Go version is 1.26.5.
+  their matching runtime.
+- The minimum supported Go version is 1.27.5. The module has zero third-party
+  dependencies.
 - This source tree contains unreleased API and execution changes. See the
   [README migration notes](README.md#format-9-migration) before upgrading from
   an earlier checkout. See the [performance guide](docs/performance.md) for

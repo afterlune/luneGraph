@@ -11,12 +11,12 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 	"github.com/afterlune/luneGraph/observe"
 )
 
 func BenchmarkObservation(b *testing.B) {
-	for _, workload := range []string{"sequential", "fanout", "memory", "sqlite"} {
+	for _, workload := range []string{"sequential", "fanout", "memory", "file"} {
 		for _, mode := range []string{"disabled", "noop", "slog"} {
 			b.Run(workload+"/observer="+mode, func(b *testing.B) {
 				ctx := context.Background()
@@ -27,7 +27,7 @@ func BenchmarkObservation(b *testing.B) {
 				case "slog":
 					opts.Observer = observe.NewSlog(slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})))
 				}
-				durable := workload == "memory" || workload == "sqlite"
+				durable := workload == "memory" || workload == "file"
 				limit := 16
 				var store graph.Store[int]
 				if durable {
@@ -41,9 +41,9 @@ func BenchmarkObservation(b *testing.B) {
 				switch workload {
 				case "memory":
 					store = memoryStore(b)
-				case "sqlite":
+				case "file":
 					var err error
-					store, err = sqlite.Open(ctx, filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[int]{})
+					store, err = filestore.Open(ctx, filepath.Join(b.TempDir(), "runs.db"), checkpoint.JSON[int]{})
 					if err != nil {
 						b.Fatal(err)
 					}

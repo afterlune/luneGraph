@@ -9,7 +9,7 @@ import (
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
-	"github.com/afterlune/luneGraph/checkpoint/sqlite"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func resumeContractStore(t *testing.T, kind string) graph.Store[int] {
@@ -17,7 +17,7 @@ func resumeContractStore(t *testing.T, kind string) graph.Store[int] {
 	if kind == "memory" {
 		return newMemoryStore(t)
 	}
-	store, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "inputs.db"), checkpoint.JSON[int]{})
+	store, err := filestore.Open(context.Background(), filepath.Join(t.TempDir(), "inputs.db"), checkpoint.JSON[int]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func resumeContractStore(t *testing.T, kind string) graph.Store[int] {
 }
 
 func TestPendingResumeInputExample(t *testing.T) {
-	for _, kind := range []string{"memory", "sqlite"} {
+	for _, kind := range []string{"memory", "file"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Run("uncertain_prefix", func(t *testing.T) {
 				ctx := context.Background()

@@ -17,7 +17,7 @@ func TestConsumerControlFlowConstructionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	module := "module example.com/controlflow\n\ngo 1.26.5\n\nrequire github.com/afterlune/luneGraph v0.0.0\nreplace github.com/afterlune/luneGraph => " + strconv.Quote(filepath.ToSlash(repo)) + "\n"
+	module := "module example.com/controlflow\n\ngo 1.27.5\n\nrequire github.com/afterlune/luneGraph v0.0.0\nreplace github.com/afterlune/luneGraph => " + strconv.Quote(filepath.ToSlash(repo)) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(module), 0600); err != nil {
 		t.Fatal(err)
 	}

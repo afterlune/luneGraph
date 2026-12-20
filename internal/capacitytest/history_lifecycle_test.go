@@ -13,7 +13,7 @@ func TestHistoryAcrossBudgetWaitAndRecovery(t *testing.T) {
 	for _, profile := range []struct {
 		kind   string
 		rounds int
-	}{{"none", 128}, {"memory", 128}, {"sqlite", 32}} {
+	}{{"none", 128}, {"memory", 128}, {"file", 32}} {
 		for _, mode := range []string{"terminal", "failure", "mixed"} {
 			for _, concurrency := range []int{1, 8} {
 				t.Run(fmt.Sprintf("store=%s/mode=%s/concurrency=%d", profile.kind, mode, concurrency), func(t *testing.T) {

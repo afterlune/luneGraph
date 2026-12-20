@@ -31,7 +31,7 @@ func TestRunChecksAllDiscoveredProductionPackages(t *testing.T) {
 	if strings.Count(output.String(), "PASS") != len(packages) {
 		t.Fatal(output.String())
 	}
-	if strings.Contains(output.String(), "internal/storetest") || strings.Contains(output.String(), "internal/coveragecheck") || !strings.Contains(output.String(), "examples/effects") {
+	if strings.Contains(output.String(), "checkpoint/storetest") || strings.Contains(output.String(), "internal/coveragecheck") || !strings.Contains(output.String(), "examples/effects") {
 		t.Fatal(output.String())
 	}
 	if err := os.WriteFile(filename, []byte("mode: set\n"), 0600); err != nil {

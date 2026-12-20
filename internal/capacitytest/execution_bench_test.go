@@ -29,7 +29,7 @@ func BenchmarkCapacityFanout(b *testing.B) {
 }
 
 func BenchmarkCapacityShared(b *testing.B) {
-	for _, kind := range []string{"none", "memory", "sqlite"} {
+	for _, kind := range []string{"none", "memory", "file"} {
 		for _, profile := range []struct{ count, workers int }{{16, 1}, {64, 8}, {256, 32}} {
 			b.Run(fmt.Sprintf("store=%s/runs=%d/workers=%d", kind, profile.count, profile.workers), func(b *testing.B) {
 				r, store := waitingRunner(b), openStore(b, kind)
