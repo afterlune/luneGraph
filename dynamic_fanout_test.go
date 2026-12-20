@@ -1124,3 +1124,90 @@ func TestUnjoinedFanOutSingleAndRepeatedTargetsRecoverResumeForkAndRejectComplet
 		}
 	})
 }
+
+type rejectOnceChangeStore struct {
+	graph.Store[int]
+	match  func(graph.Change[int]) bool
+	reject atomic.Bool
+}
+
+func (s *rejectOnceChangeStore) Commit(ctx context.Context, expected uint64, c graph.Change[int]) error {
+	if s.match(c) && s.reject.CompareAndSwap(true, false) {
+		return graph.ErrConflict
+	}
+	return s.Store.Commit(ctx, expected, c)
+}
+
+func TestDurableFastFanOutAndTerminalJoinConflictSafety(t *testing.T) {
+	ctx := context.Background()
+	g := graph.New[int]("dispatch")
+	node(t, g, "dispatch", func(_ context.Context, _ graph.CallInfo, p int) (graph.Transition[int], error) {
+		return graph.FanOut(p,
+			graph.Branch[int]{Target: "work", State: 10},
+			graph.Branch[int]{Target: "work", State: 20},
+		), nil
+	})
+	node(t, g, "work", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.CompleteBranch(s + 1), nil
+	})
+	// Join has NO outgoing edge so completing it produces a terminal durable fast Join.
+	if err := g.AddJoin(graph.JoinSpec[int]{
+		Name:         "join",
+		FanOutSource: "dispatch",
+		OnError:      graph.FailExecution,
+		Merge: func(_ context.Context, _ graph.CallInfo, p int, branches []graph.BranchResult[int]) (int, error) {
+			sum := p
+			for _, b := range branches {
+				if b.OK() {
+					sum += b.State
+				}
+			}
+			return sum, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	edge(t, g, "dispatch", "work")
+	r := intRunner(t, g)
+
+	// 1. Reject durable fast FanOut commit once and verify live state stays unmutated.
+	baseStore := newMemoryStore(t)
+	fanOutReject := &rejectOnceChangeStore{
+		Store: baseStore,
+		match: func(c graph.Change[int]) bool { return len(c.UpsertGroups) > 0 },
+	}
+	fanOutReject.reject.Store(true)
+	exec, res, err := r.Start(ctx, "fast-fanout-conflict", 5, fanOutReject, graph.Options{MaxConcurrency: 1})
+	if !errors.Is(err, graph.ErrConflict) || res.Status != graph.StatusFailed {
+		t.Fatalf("expected ErrConflict on fast FanOut, got %+v, %v", res, err)
+	}
+	cp, err := exec.Checkpoint()
+	if err != nil || len(cp.Groups) != 0 || len(cp.Invocations) != 1 || cp.Invocations[0].Node != "dispatch" {
+		t.Fatalf("fast FanOut mutated live state on conflict: %+v, %v", cp, err)
+	}
+	// Replay succeeds through terminal join.
+	res, err = exec.Advance(ctx, nil, graph.Options{MaxConcurrency: 1})
+	if err != nil || res.Status != graph.StatusCompleted {
+		t.Fatalf("replay after fast FanOut conflict = %+v, %v", res, err)
+	}
+
+	// 2. Reject durable fast terminal Join commit once and verify recovery completes cleanly.
+	joinBase := newMemoryStore(t)
+	joinReject := &rejectOnceChangeStore{
+		Store: joinBase,
+		match: func(c graph.Change[int]) bool { return c.Header.Completed },
+	}
+	joinReject.reject.Store(true)
+	exec, res, err = r.Start(ctx, "fast-join-conflict", 5, joinReject, graph.Options{MaxConcurrency: 1})
+	if !errors.Is(err, graph.ErrConflict) || res.Status != graph.StatusFailed {
+		t.Fatalf("expected ErrConflict on fast terminal Join, got %+v, %v", res, err)
+	}
+	cp, err = exec.Checkpoint()
+	if err != nil || cp.Completed || len(cp.Groups) != 1 {
+		t.Fatalf("fast Join mutated live state on conflict: %+v, %v", cp, err)
+	}
+	_, recovered, err := r.Recover(ctx, "fast-join-conflict", nil, joinReject, graph.Options{MaxConcurrency: 1})
+	if err != nil || recovered.Status != graph.StatusCompleted {
+		t.Fatalf("recover after fast Join conflict = %+v, %v", recovered, err)
+	}
+}

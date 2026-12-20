@@ -153,3 +153,38 @@ func RemapTransition[S any](tr Transition[S], targets, continuations map[string]
 	}
 	return tr
 }
+
+// MapTransition converts a Transition[C] into Transition[P] using mapState for
+// the main state and mapBranch for FanOut branch states.
+func MapTransition[C, P any](tr Transition[C], mapState func(C) (P, error), mapBranch func(C) (P, error)) (Transition[P], error) {
+	d := tr.data
+	out := TransitionData[P]{
+		Action:       d.Action,
+		Target:       d.Target,
+		Targets:      append([]string(nil), d.Targets...),
+		Continuation: d.Continuation,
+	}
+	if d.Action == 0 || d.Action == ActionEndBranch {
+		return Transition[P]{data: out}, nil
+	}
+	state, err := mapState(d.State)
+	if err != nil {
+		return Transition[P]{}, err
+	}
+	out.State = state
+	if d.Action == ActionFanOut && len(d.Branches) != 0 {
+		out.Branches = make([]Branch[P], len(d.Branches))
+		for i, b := range d.Branches {
+			mapped, err := mapBranch(b.State)
+			if err != nil {
+				return Transition[P]{}, err
+			}
+			out.Branches[i] = Branch[P]{
+				Target:       b.Target,
+				State:        mapped,
+				EntryTimeout: b.EntryTimeout,
+			}
+		}
+	}
+	return Transition[P]{data: out}, nil
+}

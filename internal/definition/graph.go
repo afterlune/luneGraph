@@ -21,7 +21,7 @@ type Graph[S any] struct {
 	entry         string
 	nodes         map[string]model.NodeSpec[S]
 	joins         map[string]model.JoinSpec[S]
-	subgraphs     map[string]*Graph[S]
+	subgraphs     map[string]subgraphMount[S]
 	edges         map[string]map[string]struct{}
 	continuations map[string]model.Continuation[S]
 }
@@ -32,7 +32,7 @@ func New[S any](entry string) *Graph[S] {
 		entry:         entry,
 		nodes:         make(map[string]model.NodeSpec[S]),
 		joins:         make(map[string]model.JoinSpec[S]),
-		subgraphs:     make(map[string]*Graph[S]),
+		subgraphs:     make(map[string]subgraphMount[S]),
 		edges:         make(map[string]map[string]struct{}),
 		continuations: make(map[string]model.Continuation[S]),
 	}
@@ -119,7 +119,7 @@ func (g *Graph[S]) AddSubgraph(name string, child *Graph[S]) error {
 		return fmt.Errorf("duplicate vertex %q", name)
 	}
 	if g.subgraphs == nil {
-		g.subgraphs = make(map[string]*Graph[S])
+		g.subgraphs = make(map[string]subgraphMount[S])
 	}
 	g.subgraphs[name] = child
 	return nil
@@ -227,7 +227,7 @@ func (g *Graph[S]) Compile(config model.Config[S]) (*executor.Runner[S], error) 
 	if config.Clone == nil {
 		return nil, errors.New("Clone is required")
 	}
-	definition, err := expand(g)
+	definition, err := expand(g, config.Clone)
 	if err != nil {
 		return nil, err
 	}
@@ -253,13 +253,13 @@ func (g *Graph[S]) ExportMermaid() (string, error) {
 	var sb strings.Builder
 	sb.WriteString("flowchart TD\n")
 	var names diagram.Names
-	if err := g.renderMermaid(&sb, "", "    ", &names, make(map[*Graph[S]]bool)); err != nil {
+	if err := g.renderMermaid(&sb, "", "    ", &names, make(map[any]bool)); err != nil {
 		return "", err
 	}
 	return sb.String(), nil
 }
 
-func (g *Graph[S]) renderMermaid(sb *strings.Builder, path, indent string, names *diagram.Names, active map[*Graph[S]]bool) error {
+func (g *Graph[S]) renderMermaid(sb *strings.Builder, path, indent string, names *diagram.Names, active map[any]bool) error {
 	if g == nil {
 		return fmt.Errorf("subgraph at %q is nil", path)
 	}

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 
@@ -56,22 +57,12 @@ func cloneGroupWithTimeoutCleared[S any](lg *liveGroup[S], branchIndex int) (Act
 	return ActivationGroup{}, false
 }
 
-func clearEntryTimeoutInLive[S any](lg *liveGroup[S], branchIndex int) {
-	if lg != nil && branchIndex >= 0 && branchIndex < len(lg.group.Branches) {
-		lg.group.Branches[branchIndex].EntryTimeout = 0
-	}
-}
-
 func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResult[S], maxInvocations int, cursor uint64, store Store[S], obs *observation.Session) (bool, string, error) {
 	if out.err != nil || ctx.Err() != nil || l.header.Revision == math.MaxUint64 {
 		return false, "", nil
 	}
 	if out.ref.isJoin {
-		if store != nil {
-			return false, "", nil
-		}
-		ok, groupID := r.tryCommitFastJoin(ctx, l, out, cursor, obs)
-		return ok, groupID, nil
+		return r.tryCommitFastJoin(ctx, l, out, cursor, store, obs)
 	}
 	inv, slot, ok := l.invocation(out.ref.id, out.ref.slot)
 	if !ok {
@@ -238,11 +229,7 @@ func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResul
 		obs.ResolveSelected(ctx, model.OutcomeCommitted, l.header.Revision, nil)
 		return true, inv.GroupID, nil
 	case ActionFanOut:
-		if store != nil {
-			return false, "", nil
-		}
-		ok, gID := r.tryCommitFastFanOut(ctx, l, inv, lg, n, source, tr.State, tr.Branches, maxInvocations, cursor, obs)
-		return ok, gID, nil
+		return r.tryCommitFastFanOut(ctx, l, inv, lg, n, source, tr.State, tr.Branches, maxInvocations, cursor, store, obs)
 	default:
 		return false, "", nil
 	}
@@ -412,54 +399,53 @@ func (r *Runner[S]) commitFastEndBranch(ctx context.Context, l *live[S], inv *In
 	return true, groupID, nil
 }
 
-func (r *Runner[S]) tryCommitFastFanOut(ctx context.Context, l *live[S], parent *Invocation[S], parentGroup *liveGroup[S], sourceNode *CompiledNode[S], source string, parentState S, branches []Branch[S], maxInvocations int, cursor uint64, obs *observation.Session) (bool, string) {
+func (r *Runner[S]) tryCommitFastFanOut(ctx context.Context, l *live[S], parent *Invocation[S], parentGroup *liveGroup[S], sourceNode *CompiledNode[S], source string, parentState S, branches []Branch[S], maxInvocations int, cursor uint64, store Store[S], obs *observation.Session) (bool, string, error) {
 	budget := invocationBudget{retained: l.invocationCount(), maximum: maxInvocations}
 	compiledJoin, err := r.validateFanOut(sourceNode, source, branches, budget, l.header.NextID)
 	if err != nil {
-		return false, ""
+		return false, "", nil
 	}
 	if compiledJoin == nil && len(branches) == 0 {
-		ok, groupID, _ := r.commitFastEndBranch(ctx, l, parent, parentGroup, parentState, true, cursor, nil, obs)
-		return ok, groupID
+		return r.commitFastEndBranch(ctx, l, parent, parentGroup, parentState, true, cursor, store, obs)
 	}
 	clonedStates := make([]S, len(branches))
 	for i, branch := range branches {
 		state, err := r.cloneState(branch.State, parent.ID)
 		if err != nil {
-			return false, ""
+			return true, "", fmt.Errorf("clone FanOut branch %d: %w", i, err)
 		}
 		clonedStates[i] = state
 	}
-	clearEntryTimeoutInLive(parentGroup, parent.BranchIndex)
-	groupID := model.AllocID(&l.header.NextID, "g")
+	updatedParentGroup, hasTimeoutUpdate := cloneGroupWithTimeoutCleared(parentGroup, parent.BranchIndex)
+	nextID := l.header.NextID
+	groupID := model.AllocID(&nextID, "g")
 	var joinNode, groupCallID string
 	if compiledJoin != nil {
 		joinNode = compiledJoin.Spec.Name
-		groupCallID = model.AllocID(&l.header.NextID, "c")
+		groupCallID = model.AllocID(&nextID, "c")
 	}
 	actBranches := make([]ActivationBranch, len(branches))
+	children := make([]Invocation[S], len(branches))
 
-	oldStatus := parent.Status
 	parentID := parent.ID
 	touchedGroupID := parent.GroupID
-	parent.State = parentState
-	parent.Status = InvocationGroup
-	parent.CallID = ""
-	parent.ChildGroupID = groupID
-	parent.Continuation = ""
-	parent.Next = nil
-	l.readyNodes -= b2i(oldStatus == InvocationReady)
-	l.waitingInvocations -= b2i(oldStatus == InvocationWaiting)
+	updatedParent := *parent
+	updatedParent.State = parentState
+	updatedParent.Status = InvocationGroup
+	updatedParent.CallID = ""
+	updatedParent.ChildGroupID = groupID
+	updatedParent.Continuation = ""
+	updatedParent.Next = nil
 
 	for branchIndex, branch := range branches {
-		childID := model.AllocID(&l.header.NextID, "i")
-		callID := model.AllocID(&l.header.NextID, "c")
+		childID := model.AllocID(&nextID, "i")
+		callID := model.AllocID(&nextID, "c")
 		actBranches[branchIndex] = ActivationBranch{
 			InvocationID: childID,
 			Target:       branch.Target,
 			EntryTimeout: branch.EntryTimeout,
 		}
-		childSlot := l.putNewInvocation(Invocation[S]{
+		children[branchIndex] = Invocation[S]{
 			ID:          childID,
 			CallID:      callID,
 			Node:        branch.Target,
@@ -467,19 +453,56 @@ func (r *Runner[S]) tryCommitFastFanOut(ctx context.Context, l *live[S], parent 
 			Status:      InvocationReady,
 			GroupID:     groupID,
 			BranchIndex: branchIndex,
-		})
+		}
+	}
+	newGroup := ActivationGroup{
+		ID:       groupID,
+		CallID:   groupCallID,
+		Source:   source,
+		ParentID: parentID,
+		JoinNode: joinNode,
+		Branches: actBranches,
+	}
+
+	if store != nil {
+		h := l.header.Clone()
+		h.Revision = l.header.Revision + 1
+		h.Steps = l.header.Steps + 1
+		h.NextID = nextID
+		h.ScheduleCursor = cursor
+		upserts := make([]Invocation[S], 1+len(children))
+		upserts[0] = updatedParent
+		copy(upserts[1:], children)
+		var upsertGroups []ActivationGroup
+		if hasTimeoutUpdate {
+			upsertGroups = []ActivationGroup{updatedParentGroup, newGroup}
+		} else {
+			upsertGroups = []ActivationGroup{newGroup}
+		}
+		c := Change[S]{
+			Header:            h,
+			UpsertInvocations: upserts,
+			UpsertGroups:      upsertGroups,
+		}
+		if err := commitToStore(ctx, store, l.header.Revision, c, obs); err != nil {
+			return true, "", err
+		}
+	}
+
+	if hasTimeoutUpdate {
+		parentGroup.group = updatedParentGroup
+	}
+	oldStatus := parent.Status
+	*parent = updatedParent
+	l.readyNodes -= b2i(oldStatus == InvocationReady)
+	l.waitingInvocations -= b2i(oldStatus == InvocationWaiting)
+	for _, child := range children {
+		childSlot := l.putNewInvocation(child)
 		l.readyNodes++
-		l.nodeQueue.push(taskRef{id: childID, slot: childSlot, isJoin: false})
+		l.nodeQueue.push(taskRef{id: child.ID, slot: childSlot, isJoin: false})
 	}
 	gSlot := l.putGroup(liveGroup[S]{
-		group: ActivationGroup{
-			ID:       groupID,
-			CallID:   groupCallID,
-			Source:   source,
-			ParentID: parentID,
-			JoinNode: joinNode,
-			Branches: actBranches,
-		},
+		group:     newGroup,
 		remaining: len(branches),
 		join:      compiledJoin,
 	})
@@ -487,27 +510,28 @@ func (r *Runner[S]) tryCommitFastFanOut(ctx context.Context, l *live[S], parent 
 		l.groups[gSlot].joinEnqueued = true
 		l.joinQueue.push(taskRef{id: groupID, slot: gSlot, isJoin: true})
 	}
+	l.header.NextID = nextID
 	l.header.Revision++
 	l.header.Steps++
 	l.header.ScheduleCursor = cursor
 	obs.ResolveSelected(ctx, model.OutcomeCommitted, l.header.Revision, nil)
-	return true, touchedGroupID
+	return true, touchedGroupID, nil
 }
 
-func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workResult[S], cursor uint64, obs *observation.Session) (bool, string) {
+func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workResult[S], cursor uint64, store Store[S], obs *observation.Session) (bool, string, error) {
 	lg, _, ok := l.group(out.ref.id, out.ref.slot)
 	if !ok {
-		return false, ""
+		return false, "", nil
 	}
 	for _, branch := range lg.group.Branches {
 		child, _, exists := l.invocation(branch.InvocationID, -1)
 		if !exists || child.ChildGroupID != "" {
-			return false, ""
+			return false, "", nil
 		}
 	}
 	parent, _, pOk := l.invocation(lg.group.ParentID, -1)
 	if !pOk {
-		return false, ""
+		return false, "", nil
 	}
 	var nextEdge CompiledEdge[S]
 	if lg.group.JoinNode != "" {
@@ -516,26 +540,76 @@ func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workR
 			j = r.join(lg.group.JoinNode)
 		}
 		if j == nil {
-			return false, ""
+			return false, "", nil
 		}
 		nextEdge = j.NextEdge
 		if nextEdge.Target != "" {
 			if nextEdge.Join != nil {
 				if parent.GroupID == "" {
-					return false, ""
+					return false, "", nil
 				}
 				pg, _, pgOk := l.group(parent.GroupID, -1)
 				if !pgOk || pg.group.JoinNode != nextEdge.Target {
-					return false, ""
+					return false, "", nil
 				}
 			} else if nextEdge.Node == nil || l.header.NextID == math.MaxUint64 {
-				return false, ""
+				return false, "", nil
 			}
 		}
 	}
 	parentID := lg.group.ParentID
 	groupID := lg.group.ID
 	joinNode := lg.group.JoinNode
+	nextID := l.header.NextID
+	updatedParent := *parent
+	updatedParent.ChildGroupID = ""
+	if joinNode == "" {
+		updatedParent.Status = InvocationEnded
+		updatedParent.CallID = ""
+	} else {
+		updatedParent.State = out.state
+		if nextEdge.Target == "" {
+			updatedParent.Status = InvocationEnded
+			updatedParent.CallID = ""
+		} else if nextEdge.Join != nil {
+			updatedParent.Status = InvocationJoined
+			updatedParent.CallID = ""
+			updatedParent.Node = nextEdge.Target
+		} else {
+			updatedParent.Status = InvocationReady
+			updatedParent.CallID = model.AllocID(&nextID, "c")
+			updatedParent.Node = nextEdge.Target
+		}
+	}
+
+	remainingInvocations := len(l.invocations) - len(lg.group.Branches)
+	willComplete := len(l.groups) == 1 && (remainingInvocations == 0 || (remainingInvocations == 1 && updatedParent.Status.Resolved()))
+
+	if store != nil {
+		h := l.header.Clone()
+		h.Revision = l.header.Revision + 1
+		h.NextID = nextID
+		h.ScheduleCursor = cursor
+		h.Completed = willComplete
+		c := Change[S]{
+			Header:       h,
+			DeleteGroups: []string{groupID},
+		}
+		if !willComplete {
+			c.UpsertInvocations = []Invocation[S]{updatedParent}
+			if len(lg.group.Branches) > 0 {
+				delInvs := make([]string, len(lg.group.Branches))
+				for i, branch := range lg.group.Branches {
+					delInvs[i] = branch.InvocationID
+				}
+				c.DeleteInvocations = delInvs
+			}
+		}
+		if err := commitToStore(ctx, store, l.header.Revision, c, obs); err != nil {
+			return true, "", err
+		}
+	}
+
 	for _, branch := range lg.group.Branches {
 		if child, _, exists := l.invocation(branch.InvocationID, -1); exists {
 			l.readyNodes -= b2i(child.Status == InvocationReady)
@@ -545,27 +619,11 @@ func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workR
 	}
 	l.deleteGroup(groupID)
 	parent, parentSlot, _ := l.invocation(parentID, -1)
-	parent.ChildGroupID = ""
+	*parent = updatedParent
 	touchedGroupID := parent.GroupID
-	if joinNode == "" {
-		parent.Status = InvocationEnded
-		parent.CallID = ""
-	} else {
-		parent.State = out.state
-		if nextEdge.Target == "" {
-			parent.Status = InvocationEnded
-			parent.CallID = ""
-		} else if nextEdge.Join != nil {
-			parent.Status = InvocationJoined
-			parent.CallID = ""
-			parent.Node = nextEdge.Target
-		} else {
-			parent.Status = InvocationReady
-			parent.CallID = model.AllocID(&l.header.NextID, "c")
-			parent.Node = nextEdge.Target
-			l.readyNodes++
-			l.nodeQueue.push(taskRef{id: parent.ID, slot: parentSlot, isJoin: false})
-		}
+	if parent.Status == InvocationReady {
+		l.readyNodes++
+		l.nodeQueue.push(taskRef{id: parent.ID, slot: parentSlot, isJoin: false})
 	}
 	if parent.Status.Resolved() && parent.GroupID != "" {
 		if pg, _, pgOk := l.group(parent.GroupID, -1); pgOk {
@@ -576,14 +634,15 @@ func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workR
 		}
 		l.enqueueJoinIfReady(parent.GroupID)
 	}
+	l.header.NextID = nextID
 	l.header.Revision++
 	l.header.ScheduleCursor = cursor
-	if len(l.groups) == 0 && (len(l.invocations) == 0 || (len(l.invocations) == 1 && l.invocations[0].Status.Resolved())) {
+	if willComplete {
 		l.header.Completed = true
 		l.clearActive()
 	}
 	obs.ResolveSelected(ctx, model.OutcomeCommitted, l.header.Revision, nil)
-	return true, touchedGroupID
+	return true, touchedGroupID, nil
 }
 
 func commitToStore[S any](ctx context.Context, store Store[S], expectedRevision uint64, c Change[S], obs *observation.Session) error {

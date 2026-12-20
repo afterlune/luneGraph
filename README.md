@@ -18,12 +18,11 @@ dependencies. The core is imported as `graph` from
 `graph.Store[S]`; built-in `checkpoint` provides `StateCodec[S]`, validation
 helpers, `checkpoint/memory`, and the `checkpoint/storetest` contract suite.
 Implementation is separated into internal/definition, internal/executor,
-internal/model and internal/observation. The execution engine uses a cache-friendly
-Compressed Sparse Row (CSR) layout with one compiled edge slice. Compilation resolves
-entry and destination indices before handing the topology to the Runner. The runtime
-also uses zero-alloc ID lookup tables and in-place
-fast commit for high-throughput single-step and fan-out execution. Persistence and
-logging are separate packages. License: Apache-2.0.
+internal/model and internal/observation. Compilation flattens subgraphs into
+pre-resolved node and join pointer edges before handing the immutable topology
+to the Runner. The runtime also uses zero-alloc ID lookup tables and in-place
+fast commit for high-throughput single-step, fan-out, and join execution
+(both in-memory and durable). Persistence and logging are separate packages. License: Apache-2.0.
 
 ## A small graph
 
@@ -132,7 +131,10 @@ remaining running and pending branches in the group are cancelled and pruned.
 If quorum cannot be met due to branch failures, the join safely falls back to
 standard execution when all branches settle.
 
-AddSubgraph mounts a Graph with the same S. Compile expands it into the same
+AddSubgraph mounts a Graph with the same S. MountSubgraph[P, C] mounts a child
+Graph with a different state type C via a SubgraphAdapter[P, C] (Extract and
+Inject), adapting nodes, joins, and continuations at compile time without
+changing the runtime checkpoint format. Compile expands it into the same
 compiled graph and checkpoint, using qualified names such as `worker/review`.
 A mount has at most one exit. Return follows that exit or ends its invocation.
 Change `DefinitionID` when a definition is incompatible with stored execution

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Add `MountSubgraph[P, C]` and `SubgraphAdapter[P, C]` to mount subgraphs
+  with distinct state types via compile-time projection (`Extract`/`Inject`),
+  preserving checkpoint format 9 and full support for `FanOut`, joins,
+  continuations, `Return`, and `ExportMermaid`.
 - Add `ErrConcurrentExecution` with non-blocking concurrent-use protection on
   `Execution` handles (`Advance`, `Checkpoint`, `Pending`).
 - Add `ContinuationSpec`, `RegisterContinuationSpec`, and `JSONDecode` with
@@ -34,6 +38,9 @@
 
 ### Performance and architecture
 
+- Enable in-place fast commit paths for durable (`store != nil`) `FanOut` and
+  `Join` transitions, bypassing `candidateWorkspace` collection and diffing
+  while keeping `live` unmutated on commit errors.
 - Skip redundant full `Checkpoint.Clone` in durable `Resume` when `Store.Load`
   already returns an owned checkpoint.
 - Track incremental `joinedCount` for O(1) `Quorum` evaluation, add index

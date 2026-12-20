@@ -25,11 +25,11 @@ type flatBuilder[S any] struct {
 	continuationNames map[string]string
 }
 
-func expand[S any](root *Graph[S]) (model.CompiledGraph[S], error) {
+func expand[S any](root *Graph[S], clone model.Clone[S]) (model.CompiledGraph[S], error) {
 	if root == nil {
 		return model.CompiledGraph[S]{}, fmt.Errorf("subgraph at %q is nil", "")
 	}
-	rootEntry, err := root.resolveEntry("", make(map[*Graph[S]]bool))
+	rootEntry, err := root.resolveEntry("", make(map[any]bool))
 	if err != nil {
 		return model.CompiledGraph[S]{}, err
 	}
@@ -39,7 +39,7 @@ func expand[S any](root *Graph[S]) (model.CompiledGraph[S], error) {
 		vertexNames:       make(map[string]string),
 		continuationNames: make(map[string]string),
 	}
-	if err := root.flatten("", "", false, make(map[*Graph[S]]bool), &b); err != nil {
+	if err := root.flatten("", "", false, clone, make(map[any]bool), &b); err != nil {
 		return model.CompiledGraph[S]{}, err
 	}
 
@@ -103,7 +103,7 @@ func expand[S any](root *Graph[S]) (model.CompiledGraph[S], error) {
 	return compiled, nil
 }
 
-func (g *Graph[S]) resolveEntry(prefix string, active map[*Graph[S]]bool) (string, error) {
+func (g *Graph[S]) resolveEntry(prefix string, active map[any]bool) (string, error) {
 	if g == nil {
 		return "", fmt.Errorf("subgraph at %q is nil", prefix)
 	}
@@ -127,7 +127,11 @@ func (g *Graph[S]) resolveEntry(prefix string, active map[*Graph[S]]bool) (strin
 	return "", fmt.Errorf("entry vertex %q in graph %q is not registered", g.entry, prefix)
 }
 
-func (g *Graph[S]) flatten(prefix, returnTarget string, mounted bool, active map[*Graph[S]]bool, b *flatBuilder[S]) error {
+func (g *Graph[S]) flattenInto(prefix, returnTarget string, clone model.Clone[S], active map[any]bool, b *flatBuilder[S]) error {
+	return g.flatten(prefix, returnTarget, true, clone, active, b)
+}
+
+func (g *Graph[S]) flatten(prefix, returnTarget string, mounted bool, clone model.Clone[S], active map[any]bool, b *flatBuilder[S]) error {
 	if g == nil {
 		return fmt.Errorf("subgraph at %q is nil", prefix)
 	}
@@ -246,7 +250,7 @@ func (g *Graph[S]) flatten(prefix, returnTarget string, mounted bool, active map
 			}
 			next = mapped
 		}
-		if err := child.flatten(qualify(prefix, name), next, true, active, b); err != nil {
+		if err := child.flattenInto(qualify(prefix, name), next, clone, active, b); err != nil {
 			return err
 		}
 	}

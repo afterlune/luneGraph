@@ -160,7 +160,7 @@ func TestExpandRewritesMountedGraphAndContinuationNames(t *testing.T) {
 	addDefinitionEdge(t, parent, model.Start, "worker")
 	addDefinitionEdge(t, parent, "worker", "after")
 
-	compiled, err := expand(parent)
+	compiled, err := expand(parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestExpandHandlesNestedAndRepeatedMounts(t *testing.T) {
 	root.entry = "begin"
 	addDefinitionEdge(t, root, "begin", "first")
 	addDefinitionEdge(t, root, "first", "second")
-	compiled, err := expand(root)
+	compiled, err := expand(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestExpandHandlesNestedAndRepeatedMounts(t *testing.T) {
 		return model.EndExecution(value), nil
 	})
 	addDefinitionEdge(t, root, "outer", "done")
-	compiled, err = expand(root)
+	compiled, err = expand(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func TestCompileAndExpandRejectInvalidDefinitions(t *testing.T) {
 			}
 		})
 	}
-	if _, err := expand[int](nil); err == nil {
+	if _, err := expand[int](nil, nil); err == nil {
 		t.Fatal("expand accepted nil graph")
 	}
 	if _, err := (*Graph[int])(nil).Compile(model.Config[int]{DefinitionID: "m", Clone: identity}); err == nil {

@@ -153,6 +153,15 @@ func NewLimiter(capacity int) (*Limiter, error) { return limit.New(capacity) }
 // ContinuationSpec configures a typed continuation handler and optional Apply timeout.
 type ContinuationSpec[S, P any] = definition.ContinuationSpec[S, P]
 
+// SubgraphAdapter projects parent state P into child subgraph state C and back.
+type SubgraphAdapter[P, C any] = definition.SubgraphAdapter[P, C]
+
+// MountSubgraph mounts child (with state type C) into parent (with state type P)
+// using adapter to project between state types during compilation.
+func MountSubgraph[P, C any](parent *Graph[P], name string, child *Graph[C], adapter SubgraphAdapter[P, C]) error {
+	return definition.MountSubgraph(parent, name, child, adapter)
+}
+
 // JSONDecode unmarshals a JSON continuation payload into type P.
 func JSONDecode[P any](payload []byte) (P, error) { return definition.JSONDecode[P](payload) }
 
