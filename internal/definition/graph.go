@@ -255,6 +255,7 @@ func (g *Graph[S]) Compile(config model.Config[S]) (*executor.Runner[S], error) 
 	}
 	definition.ID = config.DefinitionID
 	definition.Clone = config.Clone
+	definition.Migrate = config.Migrate
 	return executor.New(definition), nil
 }
 

@@ -13,6 +13,7 @@ type Runner[S any] struct {
 	definitionID  string
 	entry         string
 	clone         Clone[S]
+	migrate       func(Checkpoint[S]) (Checkpoint[S], error)
 	nodes         []CompiledNode[S]
 	joins         []CompiledJoin[S]
 	continuations []CompiledContinuation[S]
@@ -26,6 +27,7 @@ func New[S any](compiled CompiledGraph[S]) *Runner[S] {
 		definitionID:  compiled.ID,
 		entry:         compiled.Entry,
 		clone:         compiled.Clone,
+		migrate:       compiled.Migrate,
 		nodes:         compiled.Nodes,
 		joins:         compiled.Joins,
 		continuations: compiled.Continuations,

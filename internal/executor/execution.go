@@ -81,6 +81,17 @@ func (e *Execution[S]) Advance(ctx context.Context, inputs []ResumeInput, opts O
 	if err = ctx.Err(); err != nil {
 		return r.resultFromLiveWithErr(e.live, StatusCancelled, err)
 	}
+	release, lockErr := acquireRunLock(ctx, opts.Locker, e.live.header.RunID)
+	if lockErr != nil {
+		return r.resultFromLiveWithErr(e.live, errorStatus(lockErr), lockErr)
+	}
+	if release != nil {
+		defer func() {
+			if relErr := release(context.WithoutCancel(ctx)); relErr != nil {
+				retErr = errors.Join(retErr, relErr)
+			}
+		}()
+	}
 	if activeStore != nil {
 		header, loadErr := activeStore.LoadHeader(ctx, e.live.header.RunID)
 		if loadErr != nil {

@@ -5,10 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/debug"
 
 	"github.com/afterlune/luneGraph/internal/model"
 	"github.com/afterlune/luneGraph/internal/observation"
 )
+
+func (r *Runner[S]) migrateCheckpoint(cp Checkpoint[S]) (out Checkpoint[S], err error) {
+	if r.migrate == nil {
+		return cp, nil
+	}
+	defer func() {
+		if value := recover(); value != nil {
+			out = Checkpoint[S]{}
+			err = &PanicError{Callback: "migrate", Value: value, Stack: debug.Stack()}
+		}
+	}()
+	return r.migrate(cp)
+}
 
 // Resume applies inputs to waiting invocations and advances a saved execution.
 // Resume opens a new live execution from checkpoint. When store is non-nil, it
@@ -38,9 +52,25 @@ func (r *Runner[S]) Resume(ctx context.Context, checkpoint Checkpoint[S], inputs
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusCancelled)
 		return nil, result, errors.Join(err, resultErr)
 	}
+	if !validName(checkpoint.RunID) {
+		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+		return nil, result, errors.Join(invalidCheckpoint("invalid resume reference"), resultErr)
+	}
+	release, lockErr := acquireRunLock(ctx, opts.Locker, checkpoint.RunID)
+	if lockErr != nil {
+		result, resultErr := r.resultFromCheckpoint(checkpoint, errorStatus(lockErr))
+		return nil, result, errors.Join(lockErr, resultErr)
+	}
+	if release != nil {
+		defer func() {
+			if relErr := release(context.WithoutCancel(ctx)); relErr != nil {
+				retErr = errors.Join(retErr, relErr)
+			}
+		}()
+	}
 	activeStore := observation.WrapStore(store, obs)
 	if activeStore != nil {
-		if !validName(checkpoint.RunID) || checkpoint.DefinitionID != r.definitionID || checkpoint.Revision == 0 || checkpoint.FormatVersion != CheckpointFormatVersion {
+		if checkpoint.Revision == 0 || (r.migrate == nil && (checkpoint.DefinitionID != r.definitionID || checkpoint.FormatVersion != CheckpointFormatVersion)) {
 			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 			return nil, result, errors.Join(invalidCheckpoint("invalid resume reference"), resultErr)
 		}
@@ -54,6 +84,11 @@ func (r *Runner[S]) Resume(ctx context.Context, checkpoint Checkpoint[S], inputs
 			return nil, result, errors.Join(ErrConflict, resultErr)
 		}
 		checkpoint = latest
+	}
+	checkpoint, err = r.migrateCheckpoint(checkpoint)
+	if err != nil {
+		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+		return nil, result, errors.Join(err, resultErr)
 	}
 	if err := r.validateCheckpoint(checkpoint); err != nil {
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)

@@ -44,6 +44,17 @@ func (r *Runner[S]) Recover(ctx context.Context, runID string, inputs []ResumeIn
 	if err = ctx.Err(); err != nil {
 		return nil, Result[S]{Status: StatusCancelled}, err
 	}
+	release, lockErr := acquireRunLock(ctx, opts.Locker, runID)
+	if lockErr != nil {
+		return nil, Result[S]{Status: errorStatus(lockErr)}, lockErr
+	}
+	if release != nil {
+		defer func() {
+			if relErr := release(context.WithoutCancel(ctx)); relErr != nil {
+				retErr = errors.Join(retErr, relErr)
+			}
+		}()
+	}
 	activeStore := observation.WrapStore(store, obs)
 	checkpoint, err := activeStore.Load(ctx, runID)
 	if err != nil {
@@ -52,6 +63,11 @@ func (r *Runner[S]) Recover(ctx context.Context, runID string, inputs []ResumeIn
 	if checkpoint.RunID != runID {
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 		return nil, result, errors.Join(invalidCheckpoint("loaded run ID does not match requested run"), resultErr)
+	}
+	checkpoint, err = r.migrateCheckpoint(checkpoint)
+	if err != nil {
+		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+		return nil, result, errors.Join(err, resultErr)
 	}
 	if err = r.validateCheckpoint(checkpoint); err != nil {
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)

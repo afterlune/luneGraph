@@ -1,6 +1,11 @@
-# Implementing a Store
+# Implementing a Store — checkpoint format 10
 
-Implement graph.Store[S] outside the graph core. All methods must be safe for
+Implement graph.Store[S] outside the graph core. Format 10 uses `DefinitionID`
+as its JSON key (the legacy `MachineID` tag has been removed), removes
+`Invocation.Next`, and adds `InvocationSleeping`, `WakeAt`, and `Attempt` on
+`Invocation` as well as `WakeAt` and `Attempt` on `ActivationGroup`.
+`Options.Locker` can be paired with `Store` optimistic concurrency control
+(OCC) to serialize per-run access across processes. All methods must be safe for
 concurrent calls from multiple executions and runners, including competing callers
 on one RunID. Create accepts a full checkpoint;
 Load returns a full independent checkpoint with `Invocations` and `Groups`

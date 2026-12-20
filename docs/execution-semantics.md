@@ -1,4 +1,4 @@
-# Execution semantics — checkpoint format 9
+# Execution semantics — checkpoint format 10
 
 The graph describes allowed control flow. Each execution owns its evolving `S`.
 Compiled Runners are immutable and may be shared. Callbacks, Clone, observers,
@@ -80,11 +80,20 @@ Advance detects a committed remote revision through `LoadHeader` and returns
   checkpoint. Names are qualified by mount path. A mount has at most one exit;
   Return follows it or ends its invocation without an exit. Return outside a
   mount is invalid. EndExecution ends the entire run.
-- To/Wait targets must be declared edges; Wait names a registered continuation
-  and requires a first target. Apply updates state, then follows the targets saved
-  by Wait. Decisions based on external input belong in the next node.
+- To/Wait targets must be declared edges. `Wait(state, continuation)` commits
+  state and awaits external input without storing static targets; `Apply`
+  returns `(Transition[S], error)` and may dynamically route, wait, sleep,
+  fan out, complete/end a branch, end the execution, or return from a mount.
   EndBranch discards its business result. EndExecution supplies Final. Natural
   completion can have neither Final nor Failure.
+- `Sleep(state, delay, target)` and `SleepUntil(state, wakeAt, target)` persist
+  `InvocationSleeping` with `WakeAt`. When only sleeping work remains, calls
+  return `StatusWaiting` with `Result.NextWakeAt`, unless `Options.WaitForTimers`
+  is true.
+- `NodeSpec.Retry` and `JoinSpec.Retry` (`RetryPolicy`) schedule durable
+  exponential-backoff retries (`Attempt++`, new `CallID`, `WakeAt`) for
+  retryable errors (excluding `context.Canceled` and `TransitionError`).
+  `CallInfo.Attempt` is 1-based.
 - Returned checkpoints are immutable caller views. Callbacks transfer ownership
   of returned state; they must not mutate retained references after returning.
   Stores own copies of writes and return independent copies from Load. Large
@@ -119,10 +128,10 @@ A `JoinSpec` can declare early join thresholds:
 - `CanMerge func(parent S, branches []BranchResult[S]) bool`: an alternative to
   Quorum. `Compile` rejects a JoinSpec that sets both. The predicate may be
   called repeatedly as outcomes change, so it must be fast, deterministic,
-  side-effect-free and non-blocking. It receives cloned parent and branch
-  states; do not mutate them. Clone errors preserve the last committed position
-  without a terminal failure. Predicate panics become `PanicError` and follow
-  the join's `OnError` policy.
+  side-effect-free, non-blocking, and strictly read-only. It receives parent and
+  branch states directly without cloning (zero-copy by default); `Merge` still
+  receives fresh clones once `CanMerge` returns `true`. Predicate panics become
+  `PanicError` and follow the join's `OnError` policy.
 - In `Merge`, `BranchResult.Resolved()` reports true for branches that joined, ended, or failed, while `BranchResult.Pending()` reports true for tasks that were still running or queued when early join triggered.
 - When `Merge` commits, the entire activation group is retired: all child branches (including running and pending ones) are deleted from the live state and checkpoint.
 - Active goroutines of pruned branches are promptly cancelled via context cancellation, and their delayed outputs are discarded upon exit.
@@ -131,8 +140,22 @@ A `JoinSpec` can declare early join thresholds:
 ## Independent callback commits
 
 Start creates revision 1 before invoking callbacks. Accepted node outcomes,
-continuation applications and joins each commit independently. Internal
+continuation applications and joins each commit independently. When
+`Options.MaxCommitBatch > 1`, ready fast-path single-invocation completions
+(`ActionCompleteBranch`, `ActionEndBranch` inside a group, and single-target
+`ActionContinue` that does not complete the run) may be coalesced into a single
+`Store.Commit` (`Revision++`, `Steps += batchLen`). On commit error, every
+item in the batch is re-enqueued and live state stays unchanged. Internal
 settlement of a group without Merge can also advance the revision.
+
+`CallInfo.Emit(ctx, kind, payload)` delivers non-persisted `OperationEmit`
+events (`Event.StreamKind`, `Event.StreamPayload`) to the active `Observer`.
+It is a zero-allocation no-op when `Observer` is nil.
+
+`Config.Migrate` upgrades checkpoints before validation in `Recover`, `Resume`,
+and `Fork`. `Options.Locker` optionally serializes `Start`, `Recover`,
+`Resume`, and `Advance` per `runID`; release is always called with a
+non-canceled context.
 
 A branch reaching a join commits its state first. Once all children are joined,
 ended or failed, the group is a persisted pending join. Merge runs as a worker

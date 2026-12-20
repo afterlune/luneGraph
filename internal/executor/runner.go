@@ -140,6 +140,17 @@ func (r *Runner[S]) Start(ctx context.Context, runID string, initial S, store St
 	if err = ctx.Err(); err != nil {
 		return nil, Result[S]{Status: StatusCancelled}, err
 	}
+	release, lockErr := acquireRunLock(ctx, opts.Locker, runID)
+	if lockErr != nil {
+		return nil, Result[S]{Status: errorStatus(lockErr)}, lockErr
+	}
+	if release != nil {
+		defer func() {
+			if relErr := release(context.WithoutCancel(ctx)); relErr != nil {
+				retErr = errors.Join(retErr, relErr)
+			}
+		}()
+	}
 	state, err := r.cloneState(initial, "")
 	if err != nil {
 		return nil, Result[S]{Status: StatusFailed}, fmt.Errorf("clone initial state: %w", err)
@@ -173,6 +184,11 @@ func (r *Runner[S]) Fork(ctx context.Context, newRunID string, source Checkpoint
 	}
 	if !validName(newRunID) {
 		return Checkpoint[S]{}, errors.New("run ID must be non-empty and have no surrounding whitespace")
+	}
+	var err error
+	source, err = r.migrateCheckpoint(source)
+	if err != nil {
+		return Checkpoint[S]{}, err
 	}
 	if err := r.validateCheckpoint(source); err != nil {
 		return Checkpoint[S]{}, err
@@ -208,4 +224,18 @@ func (r *Runner[S]) failureScope(declared FailureScope, opts Options) FailureSco
 		return *opts.FailureOverride
 	}
 	return declared
+}
+
+func acquireRunLock(ctx context.Context, locker Locker, runID string) (func(context.Context) error, error) {
+	if locker == nil {
+		return nil, nil
+	}
+	release, err := locker.Acquire(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if release == nil {
+		return nil, errors.New("locker returned nil release function")
+	}
+	return release, nil
 }

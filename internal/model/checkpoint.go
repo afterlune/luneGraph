@@ -250,12 +250,22 @@ type Store[S any] interface {
 	Delete(context.Context, string) error
 }
 
+// Locker coordinates exclusive per-run access across processes or nodes.
+// Acquire is called before loading/creating checkpoints or executing callbacks.
+// The returned release function is always called with a non-canceled context.
+type Locker interface {
+	Acquire(ctx context.Context, runID string) (release func(context.Context) error, err error)
+}
+
 // Options configures one execution call. Persistence is passed separately to
 // Runner methods so it is explicit at the point where a run is opened or created.
 type Options struct {
 	// Observer optionally receives transient execution events. Nil disables
 	// observation without allocating a session or reading clocks.
 	Observer Observer
+	// Locker optionally serializes Start, Recover, Resume, and Advance calls
+	// targeting the same runID across goroutines or processes.
+	Locker Locker
 	// Limiter optionally shares a callback budget across executions and runners.
 	// Node, join and continuation Apply callbacks acquire one permit each.
 	Limiter        *limit.Limiter

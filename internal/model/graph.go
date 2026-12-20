@@ -154,6 +154,9 @@ type Continuation[S any] struct {
 type Config[S any] struct {
 	DefinitionID string
 	Clone        Clone[S]
+	// Migrate optionally upgrades older or incompatible checkpoints before
+	// validation in Recover, Resume, and Fork.
+	Migrate func(Checkpoint[S]) (Checkpoint[S], error)
 }
 
 // CompiledEdge holds a pre-resolved outgoing edge target and direct target pointer.
@@ -190,6 +193,7 @@ type CompiledGraph[S any] struct {
 	ID            string
 	Entry         string
 	Clone         Clone[S]
+	Migrate       func(Checkpoint[S]) (Checkpoint[S], error)
 	Nodes         []CompiledNode[S]
 	Joins         []CompiledJoin[S]
 	Continuations []CompiledContinuation[S]

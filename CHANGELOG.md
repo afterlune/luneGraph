@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Format 10 (breaking architecture upgrade)
+
+- Bump `CheckpointFormatVersion` to `10` and remove legacy `json:"MachineID"`
+  tags on `Checkpoint.DefinitionID`, `Header.DefinitionID`, and
+  `Event.DefinitionID` (`observe.NewSlog` emits `definition_id` instead of
+  `machine_id`).
+- Dynamic continuation transitions: `Wait(state, continuation)` no longer takes
+  static targets, `Continuation.Apply` / `Register*Continuation` return
+  `(Transition[S], error)`, and `Invocation.Next` is removed.
+- Zero-copy read-only `CanMerge` by default; remove `JoinSpec.CanMergeReadOnly`.
+- Durable timers & retry policies: add `InvocationSleeping`, `WakeAt`, `Attempt`
+  on `Invocation` and `ActivationGroup`, `Sleep`/`SleepUntil` (`ActionSleep`),
+  `Result.NextWakeAt`, `Options.WaitForTimers`, `RetryPolicy` on `NodeSpec` and
+  `JoinSpec`, and 1-based `CallInfo.Attempt`.
+- Opportunistic group commit: add `Options.MaxCommitBatch` to coalesce ready
+  fast-path worker completions into a single `Store.Commit`.
+- Non-persisted streaming: add `CallInfo.Emit(ctx, kind, payload)`,
+  `OperationEmit`, `Event.StreamKind`, and `Event.StreamPayload` (`observe.NewSlog`
+  logs `stream_kind` without `StreamPayload`).
+- Checkpoint migration & per-run locking: add `Config.Migrate` (runs before
+  validation in `Recover`, `Resume`, and `Fork`) and `Options.Locker`
+  (serialized per-run acquire/release with `context.WithoutCancel`).
+
 ### Added
 
 - Add `MountSubgraph[P, C]` and `SubgraphAdapter[P, C]` to mount subgraphs

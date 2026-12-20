@@ -5,8 +5,9 @@ nodes and allowed edges; each execution owns its evolving state. The core
 handles scheduling, branches, joins, waiting and recovery. Models, tools,
 permissions and agent policy belong to applications.
 
-**Current changes are unreleased.** Checkpoint format 9 rejects earlier formats
-without automatic migration. Built-in SQLite persistence (`checkpoint/sqlite`) and
+**Current changes are unreleased.** Checkpoint format 10 rejects earlier formats
+without automatic migration (use `Config.Migrate` to upgrade stored checkpoints
+before validation). Built-in SQLite persistence (`checkpoint/sqlite`) and
 the `modernc.org/sqlite` dependency have been removed so the entire module uses
 only the Go standard library. See
 [CHANGELOG](CHANGELOG.md), [execution contract](docs/execution-semantics.md),
@@ -77,7 +78,9 @@ target and branch slices; returned state follows the ownership-transfer contract
 | ToTargets(state, targets) | Follow a runtime-generated target slice |
 | FanOut(parent, branches...) | Create a dynamic zero-or-more task activation using declared targets |
 | CompleteBranch(state) | Return this task's result to its current group's Merge |
-| Wait(state, continuation, target, moreTargets...) | Commit state, await input, then follow declared targets |
+| Wait(state, continuation) | Commit state, await input, then run continuation `Apply` returning `(Transition[S], error)` |
+| Sleep(state, delay, target) | Persist `InvocationSleeping` until `now + delay`, then resume at `target` |
+| SleepUntil(state, wakeAt, target) | Persist `InvocationSleeping` until `wakeAt`, then resume at `target` |
 | EndBranch[S]() | End this path and discard its business result |
 | EndExecution(state) | Finish the run, supply Final, cancel/drain other tasks |
 | Return(state) | Leave a mounted subgraph through its sole exit |
@@ -103,8 +106,12 @@ branches can advance while it runs. A rejected Merge replays independently with
 its original CallID. Revision includes Merge commits; Steps counts node outcomes.
 
 Node and Merge callbacks support per-attempt timeouts through `NodeSpec.Timeout`
-and `JoinSpec.Timeout`. `Branch.EntryTimeout` overrides the entry node timeout
-for each attempt of that branch's initial callback; zero inherits the node default.
+and `JoinSpec.Timeout`, and durable exponential-backoff retries through
+`NodeSpec.Retry` and `JoinSpec.Retry` (`RetryPolicy` with `MaxAttempts`,
+`Initial`, `MaxDelay`, `Multiplier`, and optional `Retryable` filter).
+`CallInfo.Attempt` reports the 1-based attempt number. `Branch.EntryTimeout`
+overrides the entry node timeout for each attempt of that branch's initial
+callback; zero inherits the node default.
 It is not a deadline for the whole branch. A successful entry outcome clears the
 override in the same commit, including Wait, loops, Return and nested fan-out.
 Later nodes use their own timeouts. Rejected outcomes retain the override and
@@ -119,10 +126,10 @@ returns nil. Failure handling follows the callback's `OnError` policy.
 Speculative joins and branch pruning are supported via `JoinSpec.Quorum` (integer
 threshold of successful branches) or `JoinSpec.CanMerge` (predicate over parent
 and branch results); a join must choose one strategy. `CanMerge` may run
-repeatedly, so it must be fast, deterministic, side-effect-free and non-blocking.
-It receives cloned parent and branch states by default; set `CanMergeReadOnly: true`
-when the predicate strictly treats inputs as read-only to skip those clones in
-wide fan-out swarms (`Merge` still receives fresh clones). Do not mutate them. A predicate
+repeatedly, so it must be fast, deterministic, side-effect-free, non-blocking,
+and read-only. It receives parent and branch states directly without cloning
+(zero-copy by default); `Merge` still receives fresh clones when `CanMerge`
+returns `true`. Do not mutate them. A predicate
 panic follows the join's `OnError` policy; a Clone error preserves the last
 committed position without terminal failure. When the selected condition is met,
 `Merge` runs early; `BranchResult.Resolved()` reports whether a branch finished,
@@ -155,12 +162,13 @@ paths. Keep large content externally and store references in S.
 
 ## Waiting and durable execution
 
-RegisterContinuation adapts a typed payload decoder and handler to persisted
-bytes. RegisterContinuationSpec adds optional per-attempt `Timeout` for `Apply`
-(paired with `JSONDecode[P]` for JSON payloads). RegisterJSONContinuation uses JSON. Wait names that continuation and
-requires at least one declared target. Apply updates state; the next node decides
-control flow from that state. Multiple Wait targets create an activation in the
-same Apply commit; children can start after that commit.
+RegisterContinuation adapts a typed payload decoder and handler returning
+`(Transition[S], error)` to persisted bytes. RegisterContinuationSpec adds
+optional per-attempt `Timeout` for `Apply` (paired with `JSONDecode[P]` for JSON
+payloads). RegisterJSONContinuation uses JSON. Wait names that continuation;
+`Apply` returns the next `Transition[S]` directly (supporting dynamic routing,
+`Wait`, `Sleep`, `FanOut`, `CompleteBranch`, `EndBranch`, `EndExecution`, or
+`Return` without an extra routing node).
 Decode and Clone must be side-effect-free, and callbacks used by shared Runners
 must be concurrency safe.
 Nil interface payloads and typed nil values retain their decoded Go semantics.
@@ -234,6 +242,23 @@ execution, result, err = runner.Recover(ctx, "run-1", inputs, store, graph.Optio
 // Within this process, continue the same live execution without reloading all states:
 result, err = execution.Advance(ctx, moreInputs, graph.Options{})
 ```
+
+Additional runtime and production-ops options:
+- **Durable timers & retries**: `Sleep` / `SleepUntil` and `RetryPolicy` persist
+  `InvocationSleeping` / `WakeAt`. Set `Options.WaitForTimers: true` to block
+  until timers fire; otherwise the call returns `StatusWaiting` with
+  `Result.NextWakeAt`.
+- **Opportunistic group commit**: `Options.MaxCommitBatch` coalesces up to N
+  already-ready fast-path worker completions into a single `Store.Commit`.
+- **Non-persisted streaming**: `CallInfo.Emit(ctx, kind, payload)` emits
+  `OperationEmit` events (`Event.StreamKind`, `Event.StreamPayload`) to the
+  active `Observer` with zero allocations when no observer is configured.
+  `observe.NewSlog` logs `stream_kind` and omits `StreamPayload`.
+- **Checkpoint migration**: `Config.Migrate` upgrades older or incompatible
+  checkpoints before validation in `Recover`, `Resume`, and `Fork`.
+- **Distributed per-run locking**: `Options.Locker` serializes `Start`,
+  `Recover`, `Resume`, and `Advance` per `runID`; release is always invoked with
+  a non-canceled context.
 
 Import `checkpoint`, `checkpoint/memory`, and `checkpoint/storetest` from the
 module's corresponding subpackages. Custom persistent Stores can reuse
