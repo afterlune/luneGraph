@@ -394,3 +394,20 @@ identifies single-run Store deletion. OperationCommit replaces CompareAndSwap.
 OperationID correlates one process-local public call; RunID/CallID correlate
 replay. Durations exclude their own delivery. Err can contain application text
 and must be treated read-only.
+
+## Concurrency guard, continuation timeouts, and drain bounds
+
+- Concurrent `Advance` or `Checkpoint` calls against an `Execution` handle that
+  is already running `Advance` fail immediately with `ErrConcurrentExecution`;
+  `Pending` returns `nil` without blocking.
+- `ContinuationSpec.Timeout` (registered with `RegisterContinuationSpec`)
+  bounds each `Apply` attempt after `Limiter` admission using
+  `context.WithTimeout`, following the waiting node's `OnError` policy. Outer
+  context cancellation continues to report `StatusCancelled`.
+- `JoinSpec.CanMergeReadOnly` skips cloning parent and branch states before
+  calling `CanMerge` when the predicate is strictly read-only. `Merge` still
+  receives freshly cloned parent and joined branch states.
+- `Options.DrainTimeout` bounds how long cancellation or speculative pruning
+  waits for in-flight callbacks to exit. When exceeded, unresponsive workers
+  are detached and `ErrDrainTimeout` is returned; detached workers still
+  release their shared `Limiter` permits only after returning.

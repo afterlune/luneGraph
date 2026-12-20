@@ -21,6 +21,7 @@ type Session struct {
 	definitionID, runID string
 	mu                  sync.Mutex
 	pending             []pendingCallback
+	pendingIndex        map[string]int
 	// Resolution is driven by the public-call goroutine, never a worker.
 	// Reuse its delivery buffer without retaining delivered metadata.
 	resolved []model.Event
@@ -45,16 +46,18 @@ func (s *Session) Begin(ctx context.Context, event model.Event) Span {
 	event.Phase, event.Time = model.PhaseStarted, time.Now()
 	if executionCallback(event.Operation) {
 		s.mu.Lock()
-		found := false
-		for i := range s.pending {
-			if s.pending[i].callID == event.CallID {
-				s.pending[i] = pendingCallback{callID: event.CallID, event: event, selected: event.Operation == model.OperationApply}
-				found = true
-				break
-			}
-		}
-		if !found {
+		if idx := s.findPending(event.CallID); idx >= 0 {
+			s.pending[idx] = pendingCallback{callID: event.CallID, event: event, selected: event.Operation == model.OperationApply}
+		} else {
+			idx = len(s.pending)
 			s.pending = append(s.pending, pendingCallback{callID: event.CallID, event: event, selected: event.Operation == model.OperationApply})
+			if len(s.pending) > pendingIndexThreshold {
+				if s.pendingIndex == nil {
+					s.rebuildPendingIndex()
+				} else {
+					s.pendingIndex[event.CallID] = idx
+				}
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -69,11 +72,8 @@ func (span Span) End(ctx context.Context, result model.Event) {
 	event.Status, event.Action, event.Revision, event.Err = result.Status, result.Action, result.Revision, result.Err
 	if executionCallback(event.Operation) {
 		span.session.mu.Lock()
-		for i := range span.session.pending {
-			if span.session.pending[i].callID == event.CallID {
-				span.session.pending[i].event.Action = event.Action
-				break
-			}
+		if idx := span.session.findPending(event.CallID); idx >= 0 {
+			span.session.pending[idx].event.Action = event.Action
 		}
 		span.session.mu.Unlock()
 	}

@@ -517,3 +517,94 @@ func TestSpeculativeJoinPersistenceAndRecovery(t *testing.T) {
 		t.Fatalf("expected 0 groups and 0 invocations after completion, got groups=%d invs=%d", len(finalCP.Groups), len(finalCP.Invocations))
 	}
 }
+
+func TestCanMergeReadOnlySkipsPredicateClonesAndValidatesCompile(t *testing.T) {
+	// Compile rejects CanMergeReadOnly without CanMerge.
+	gBad := graph.New[int]("dispatch")
+	node(t, gBad, "dispatch", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.FanOut(s), nil
+	})
+	if err := gBad.AddJoin(graph.JoinSpec[int]{
+		Name:             "j",
+		FanOutSource:     "dispatch",
+		CanMergeReadOnly: true,
+		Merge: func(_ context.Context, _ graph.CallInfo, p int, _ []graph.BranchResult[int]) (int, error) {
+			return p, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gBad.Compile(graph.Config[int]{DefinitionID: "bad-ro", Clone: graph.ValueClone[int]}); err == nil {
+		t.Fatal("Compile accepted CanMergeReadOnly without CanMerge")
+	}
+
+	var clonesBeforeMerge atomic.Int32
+	var mergeEntered atomic.Bool
+	var predicateCalls atomic.Int32
+	g := graph.New[speculativeState]("dispatch")
+	node(t, g, "dispatch", func(_ context.Context, _ graph.CallInfo, parent speculativeState) (graph.Transition[speculativeState], error) {
+		return graph.FanOut(parent,
+			graph.Branch[speculativeState]{Target: "worker", State: speculativeState{Values: []int{1}}},
+			graph.Branch[speculativeState]{Target: "worker", State: speculativeState{Values: []int{2}}},
+		), nil
+	})
+	node(t, g, "worker", func(ctx context.Context, _ graph.CallInfo, state speculativeState) (graph.Transition[speculativeState], error) {
+		if state.Values[0] == 1 {
+			return graph.CompleteBranch(speculativeState{Values: []int{42}}), nil
+		}
+		<-ctx.Done()
+		return graph.Transition[speculativeState]{}, ctx.Err()
+	})
+	if err := g.AddJoin(graph.JoinSpec[speculativeState]{
+		Name:             "joined",
+		FanOutSource:     "dispatch",
+		CanMergeReadOnly: true,
+		CanMerge: func(_ speculativeState, branches []graph.BranchResult[speculativeState]) bool {
+			// Record baseline right before CanMerge runs; no Clone happens for CanMerge itself.
+			clonesBeforeMerge.Store(0)
+			predicateCalls.Add(1)
+			for _, b := range branches {
+				if b.OK() && len(b.State.Values) == 1 && b.State.Values[0] == 42 {
+					return true
+				}
+			}
+			return false
+		},
+		OnError: graph.FailExecution,
+		Merge: func(_ context.Context, _ graph.CallInfo, parent speculativeState, branches []graph.BranchResult[speculativeState]) (speculativeState, error) {
+			mergeEntered.Store(true)
+			parent.Values[0] = 999
+			return speculativeState{Values: []int{branches[0].State.Values[0]}}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s speculativeState) (graph.Transition[speculativeState], error) {
+		return graph.EndExecution(s), nil
+	})
+	edge(t, g, "dispatch", "worker")
+	edge(t, g, "joined", "done")
+	r, err := g.Compile(graph.Config[speculativeState]{
+		DefinitionID: "can-merge-ro-v1",
+		Clone: func(s speculativeState) (speculativeState, error) {
+			if !mergeEntered.Load() {
+				clonesBeforeMerge.Add(1)
+			}
+			return cloneSpeculativeState(s)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, res, err := r.Start(context.Background(), "ro-run", speculativeState{Values: []int{9}}, nil, graph.Options{MaxConcurrency: 2})
+	if err != nil || res.Status != graph.StatusCompleted || res.Final == nil || res.Final.Values[0] != 42 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if predicateCalls.Load() == 0 {
+		t.Fatal("CanMerge was never called")
+	}
+	// After CanMerge returned true, only parent + joined branch (2 clones) are cloned for Merge (not pending branch).
+	if got := clonesBeforeMerge.Load(); got != 2 {
+		t.Fatalf("clones between CanMerge and Merge = %d, want 2", got)
+	}
+}

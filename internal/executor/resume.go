@@ -63,10 +63,13 @@ func (r *Runner[S]) Resume(ctx context.Context, checkpoint Checkpoint[S], inputs
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 		return nil, result, errors.Join(ErrRunCompleted, resultErr)
 	}
-	owned, err := checkpoint.Clone(r.clone)
-	if err != nil {
-		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
-		return nil, result, errors.Join(fmt.Errorf("clone resume checkpoint: %w", err), resultErr)
+	owned := checkpoint
+	if activeStore == nil {
+		owned, err = checkpoint.Clone(r.clone)
+		if err != nil {
+			result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+			return nil, result, errors.Join(fmt.Errorf("clone resume checkpoint: %w", err), resultErr)
+		}
 	}
 	execution = &Execution[S]{runner: r, store: store}
 	l := initLive(&execution.liveVal, owned, r)

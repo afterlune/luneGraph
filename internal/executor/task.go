@@ -68,9 +68,15 @@ func (r *Runner[S]) prepareTask(ctx context.Context, l *live[S], ref taskRef, ob
 		t.timeout = t.joinSpec.Timeout
 		t.call = CallInfo{RunID: l.header.RunID, InvocationID: parent.ID, CallID: g.CallID, Node: g.JoinNode, Step: l.header.Steps, BranchIndex: parent.BranchIndex}
 		if t.joinSpec.CanMerge != nil && lg.remaining > 0 {
-			canMergeParent, err := r.cloneState(parent.State, parent.ID)
-			if err != nil {
-				return t, fmt.Errorf("clone speculative join parent: %w", err)
+			var canMergeParent S
+			var err error
+			if t.joinSpec.CanMergeReadOnly {
+				canMergeParent = parent.State
+			} else {
+				canMergeParent, err = r.cloneState(parent.State, parent.ID)
+				if err != nil {
+					return t, fmt.Errorf("clone speculative join parent: %w", err)
+				}
 			}
 			canMergeBranches := make([]BranchResult[S], 0, len(g.Branches))
 			for branchIndex, branch := range g.Branches {
@@ -78,9 +84,12 @@ func (r *Runner[S]) prepareTask(ctx context.Context, l *live[S], ref taskRef, ob
 				if !exists {
 					return t, invalidCheckpoint("join group %q has missing branch %q", ref.id, branch.InvocationID)
 				}
-				state, err := r.cloneState(child.State, child.ID)
-				if err != nil {
-					return t, fmt.Errorf("clone speculative join branch %q: %w", child.ID, err)
+				state := child.State
+				if !t.joinSpec.CanMergeReadOnly {
+					state, err = r.cloneState(child.State, child.ID)
+					if err != nil {
+						return t, fmt.Errorf("clone speculative join branch %q: %w", child.ID, err)
+					}
 				}
 				canMergeBranches = append(canMergeBranches, BranchResult[S]{Index: branchIndex, Target: branch.Target, Node: child.Node, Status: child.Status, State: state, Error: branch.Error})
 			}

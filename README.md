@@ -121,7 +121,9 @@ Speculative joins and branch pruning are supported via `JoinSpec.Quorum` (intege
 threshold of successful branches) or `JoinSpec.CanMerge` (predicate over parent
 and branch results); a join must choose one strategy. `CanMerge` may run
 repeatedly, so it must be fast, deterministic, side-effect-free and non-blocking.
-It receives cloned parent and branch states. Do not mutate them. A predicate
+It receives cloned parent and branch states by default; set `CanMergeReadOnly: true`
+when the predicate strictly treats inputs as read-only to skip those clones in
+wide fan-out swarms (`Merge` still receives fresh clones). Do not mutate them. A predicate
 panic follows the join's `OnError` policy; a Clone error preserves the last
 committed position without terminal failure. When the selected condition is met,
 `Merge` runs early; `BranchResult.Resolved()` reports whether a branch finished,
@@ -152,7 +154,8 @@ paths. Keep large content externally and store references in S.
 ## Waiting and durable execution
 
 RegisterContinuation adapts a typed payload decoder and handler to persisted
-bytes. RegisterJSONContinuation uses JSON. Wait names that continuation and
+bytes. RegisterContinuationSpec adds optional per-attempt `Timeout` for `Apply`
+(paired with `JSONDecode[P]` for JSON payloads). RegisterJSONContinuation uses JSON. Wait names that continuation and
 requires at least one declared target. Apply updates state; the next node decides
 control flow from that state. Multiple Wait targets create an activation in the
 same Apply commit; children can start after that commit.
@@ -203,7 +206,8 @@ call. `Execution.Advance` continues the same live scheduler state; when a Store
 is attached, it checks the persisted header revision before advancing.
 `Execution.Checkpoint` creates an independent full checkpoint only when needed,
 and `Execution.Pending` lists waiting continuation identities without copying
-their state. Keep one handle on one goroutine; applications can still make
+their state. Concurrent calls on one handle return `ErrConcurrentExecution`
+(or `nil` from `Pending`) without blocking; applications can still make
 progress from another handle, but the Store's revision check will reject a stale
 advance. Recover loads by RunID and is the cold-open path. Fork validates and
 clones an active checkpoint into a new run with revision 1; it returns that
@@ -278,6 +282,9 @@ Interrupt(cause) exits with StatusInterrupted/ErrInterrupted and discards that
 callback result, retaining its pending CallID. Accepted branch/input/inner-join
 commits remain accepted. Reconcile the cause and Recover when appropriate.
 Cancellation stops admission, cancels workers and waits for callbacks to return.
+Set `Options.DrainTimeout` to detach unresponsive callbacks after a deadline and
+return `ErrDrainTimeout` (zero waits indefinitely for cooperative exit; detached
+workers still release shared `Limiter` permits only when they return).
 
 ## Concurrency and observation
 

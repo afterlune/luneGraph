@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/afterlune/luneGraph/internal/limit"
 	"github.com/afterlune/luneGraph/internal/model"
@@ -13,36 +14,77 @@ import (
 func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs *observation.Session, store Store[S]) (Result[S], error) {
 	workerLimit := limit.Capacity(opts.Limiter, opts.MaxConcurrency)
 	var pool *workerPool[S]
-	var running map[taskRef]context.CancelFunc
+	var running map[runningKey]context.CancelFunc
 	runningNodes := uint64(0)
 	var prepared map[string]workerTask[S]
+	detached := false
 	defer func() {
 		for _, cancel := range running {
 			cancel()
 		}
 		if pool != nil {
-			pool.close()
+			if detached {
+				pool.detach()
+			} else {
+				pool.close()
+			}
 		}
 	}()
 	var budgetReason BudgetReason
-	drain := func() {
+	drain := func() error {
 		for _, cancel := range running {
 			cancel()
 		}
+		if len(running) == 0 {
+			return nil
+		}
+		if opts.DrainTimeout <= 0 {
+			for len(running) > 0 {
+				out := <-pool.results
+				delete(running, out.ref.key())
+				if l.valid(out.ref) {
+					l.enqueue(out.ref)
+				}
+			}
+			runningNodes = 0
+			return nil
+		}
+		timer := time.NewTimer(opts.DrainTimeout)
+		defer timer.Stop()
 		for len(running) > 0 {
-			out := <-pool.results
-			delete(running, out.ref)
-			if l.valid(out.ref) {
-				l.enqueue(out.ref)
+			select {
+			case out := <-pool.results:
+				delete(running, out.ref.key())
+				if l.valid(out.ref) {
+					l.enqueue(out.ref)
+				}
+			case <-timer.C:
+				for key := range running {
+					ref := taskRef{id: key.id, isJoin: key.isJoin}
+					if l.valid(ref) {
+						l.enqueue(ref)
+					}
+				}
+				clear(running)
+				runningNodes = 0
+				detached = true
+				return ErrDrainTimeout
 			}
 		}
 		runningNodes = 0
+		return nil
 	}
 	finish := func(status Status, err error) (Result[S], error) {
-		drain()
+		drainErr := drain()
+		if drainErr != nil {
+			err = errors.Join(err, drainErr)
+			if status != StatusCancelled && status != StatusInterrupted && status != StatusFailed {
+				status = StatusFailed
+			}
+		}
 		if status == StatusInterrupted && ctx.Err() != nil {
 			status = StatusCancelled
-			err = ctx.Err()
+			err = errors.Join(ctx.Err(), drainErr)
 		}
 		var result Result[S]
 		var copyErr error
@@ -156,7 +198,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 
 			// When no other task is running and no concurrent task can be dispatched,
 			// execute directly on the driver to avoid worker pool channel and context overhead.
-			if len(running) == 0 && (workerLimit == 1 || (l.joinQueue.len() == 0 && (l.nodeQueue.len() == 0 || (!ref.isJoin && used+1 >= opts.MaxSteps)))) {
+			if opts.DrainTimeout <= 0 && len(running) == 0 && (workerLimit == 1 || (l.joinQueue.len() == 0 && (l.nodeQueue.len() == 0 || (!ref.isJoin && used+1 >= opts.MaxSteps)))) {
 				task.call.Step = l.header.Steps
 				task.revision = l.header.Revision
 				if ref.isJoin && prepared != nil {
@@ -192,9 +234,9 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 			task.revision = l.header.Revision
 			delete(prepared, ref.id)
 			if running == nil {
-				running = make(map[taskRef]context.CancelFunc, workerLimit)
+				running = make(map[runningKey]context.CancelFunc, workerLimit)
 			}
-			running[ref] = cancel
+			running[ref.key()] = cancel
 			if !ref.isJoin {
 				runningNodes++
 				used++
@@ -241,8 +283,8 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 				return finish(StatusCancelled, ctx.Err())
 			case out = <-results:
 			}
-			running[out.ref]()
-			delete(running, out.ref)
+			running[out.ref.key()]()
+			delete(running, out.ref.key())
 			if !out.ref.isJoin {
 				runningNodes--
 			}

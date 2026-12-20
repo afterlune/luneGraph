@@ -326,3 +326,119 @@ func TestTimeoutPersistenceWithFileStore(t *testing.T) {
 		t.Fatalf("recover failed: %+v, %v", recovered, err)
 	}
 }
+
+func TestContinuationSpecValidationAndTimeout(t *testing.T) {
+	if err := graph.RegisterContinuationSpec[int, int](nil, graph.ContinuationSpec[int, int]{}); err == nil {
+		t.Fatal("accepted nil graph")
+	}
+	gBad := graph.New[int]("wait")
+	noopApply := func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) { return s + p, nil }
+	if err := graph.RegisterContinuationSpec(gBad, graph.ContinuationSpec[int, int]{Key: "bad", Decode: graph.JSONDecode[int], Apply: noopApply, Timeout: -time.Millisecond}); err == nil {
+		t.Fatal("accepted negative timeout")
+	}
+	if err := graph.RegisterContinuationSpec(gBad, graph.ContinuationSpec[int, int]{Key: "", Decode: graph.JSONDecode[int], Apply: noopApply}); err == nil {
+		t.Fatal("accepted empty key")
+	}
+	if err := graph.RegisterContinuationSpec(gBad, graph.ContinuationSpec[int, int]{Key: "k", Decode: graph.JSONDecode[int], Apply: noopApply}); err != nil {
+		t.Fatal(err)
+	}
+	if err := graph.RegisterContinuationSpec(gBad, graph.ContinuationSpec[int, int]{Key: "k", Decode: graph.JSONDecode[int], Apply: noopApply}); err == nil {
+		t.Fatal("accepted duplicate key")
+	}
+
+	for _, scope := range []graph.FailureScope{graph.FailExecution, graph.FailInvocation} {
+		t.Run("scope="+map[graph.FailureScope]string{graph.FailExecution: "execution", graph.FailInvocation: "invocation"}[scope], func(t *testing.T) {
+			g := graph.New[int]("wait")
+			if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", OnError: scope, Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+				return graph.Wait(s, "slow", "done"), nil
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+				return graph.EndExecution(s), nil
+			})
+			edge(t, g, "wait", "done")
+			var attempts int
+			var seenCallID string
+			if err := graph.RegisterContinuationSpec(g, graph.ContinuationSpec[int, int]{
+				Key:     "slow",
+				Decode:  graph.JSONDecode[int],
+				Timeout: 20 * time.Millisecond,
+				Apply: func(ctx context.Context, call graph.CallInfo, s, p int) (int, error) {
+					attempts++
+					if seenCallID == "" {
+						seenCallID = call.CallID
+					} else if seenCallID != call.CallID {
+						t.Errorf("replay CallID changed: %q -> %q", seenCallID, call.CallID)
+					}
+					if attempts == 1 {
+						// Ignore ctx cancellation and return nil after deadline: runtime must still report DeadlineExceeded.
+						time.Sleep(40 * time.Millisecond)
+						return s + p, nil
+					}
+					if ctx.Err() != nil {
+						return 0, ctx.Err()
+					}
+					return s + p, nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r := intRunner(t, g)
+			exec, res, err := r.Start(context.Background(), "cont-timeout", 10, nil, graph.Options{})
+			if err != nil || res.Status != graph.StatusWaiting {
+				t.Fatalf("start = %+v, %v", res, err)
+			}
+			w := exec.Pending()[0]
+			input := []graph.ResumeInput{{InvocationID: w.InvocationID, CallID: w.CallID, Payload: []byte("5")}}
+			res, err = exec.Advance(context.Background(), input, graph.Options{})
+			if scope == graph.FailExecution {
+				if !errors.Is(err, context.DeadlineExceeded) || res.Status != graph.StatusFailed {
+					t.Fatalf("FailExecution timeout = %+v, %v", res, err)
+				}
+			} else {
+				if err != nil || res.Status != graph.StatusCompletedWithFailures {
+					t.Fatalf("FailInvocation timeout = %+v, %v", res, err)
+				}
+			}
+		})
+	}
+
+	// Verify outer context cancellation still reports StatusCancelled.
+	g := graph.New[int]("wait")
+	if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", OnError: graph.FailExecution, Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.Wait(s, "slow", "done"), nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.EndExecution(s), nil
+	})
+	edge(t, g, "wait", "done")
+	if err := graph.RegisterContinuationSpec(g, graph.ContinuationSpec[int, int]{
+		Key:     "slow",
+		Decode:  graph.JSONDecode[int],
+		Timeout: time.Second,
+		Apply: func(ctx context.Context, _ graph.CallInfo, s, p int) (int, error) {
+			<-ctx.Done()
+			return 0, ctx.Err()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := intRunner(t, g)
+	exec, _, err := r.Start(context.Background(), "cont-cancel", 1, nil, graph.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := exec.Pending()[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+	res, err := exec.Advance(ctx, []graph.ResumeInput{{InvocationID: w.InvocationID, CallID: w.CallID, Payload: []byte("2")}}, graph.Options{})
+	if !errors.Is(err, context.Canceled) || res.Status != graph.StatusCancelled {
+		t.Fatalf("outer cancel = %+v, %v", res, err)
+	}
+}

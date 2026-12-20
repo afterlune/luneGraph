@@ -19,6 +19,12 @@ var ErrRunCompleted = errors.New("run already completed")
 // ErrRunFailed reports a persisted execution-level failure after recovery.
 var ErrRunFailed = errors.New("run failed")
 
+// ErrConcurrentExecution reports concurrent use of one Execution handle.
+var ErrConcurrentExecution = errors.New("execution handle is already in use")
+
+// ErrDrainTimeout reports that callbacks did not return before Options.DrainTimeout elapsed.
+var ErrDrainTimeout = errors.New("timed out waiting for callbacks to drain")
+
 // Status describes why a call to Start, Resume, Recover, or Advance returned.
 type Status string
 

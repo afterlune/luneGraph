@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	graph "github.com/afterlune/luneGraph"
@@ -186,5 +187,57 @@ func TestPendingResumeInputExample(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestDurableResumeSkipsRedundantFullClone(t *testing.T) {
+	var clones atomic.Int32
+	g := graph.New[int]("wait")
+	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.Wait(s, "in", "done"), nil
+	})
+	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.EndExecution(s), nil
+	})
+	edge(t, g, "wait", "done")
+	if err := graph.RegisterJSONContinuation(g, "in", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) {
+		return s + p, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := g.Compile(graph.Config[int]{
+		DefinitionID: "resume-no-extra-clone-v1",
+		Clone: func(s int) (int, error) {
+			clones.Add(1)
+			return s, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := newMemoryStore(t)
+	seedExec, seedRes, err := r.Start(context.Background(), "no-extra-clone", 1, store, graph.Options{})
+	if err != nil || seedRes.Status != graph.StatusWaiting {
+		t.Fatalf("seed = %+v, %v", seedRes, err)
+	}
+	seedCP, err := seedExec.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Durable Resume with no inputs: Store.Load owns the copy, so Runner.Clone must NOT run.
+	clones.Store(0)
+	if _, res, err := r.Resume(context.Background(), seedCP, nil, store, graph.Options{}); err != nil || res.Status != graph.StatusWaiting {
+		t.Fatalf("durable resume = %+v, %v", res, err)
+	}
+	if got := clones.Load(); got != 0 {
+		t.Fatalf("durable Resume called Clone %d times, want 0", got)
+	}
+	// In-memory Resume with no inputs MUST clone the caller's checkpoint.
+	clones.Store(0)
+	if _, res, err := r.Resume(context.Background(), seedCP, nil, nil, graph.Options{}); err != nil || res.Status != graph.StatusWaiting {
+		t.Fatalf("memory resume = %+v, %v", res, err)
+	}
+	if got := clones.Load(); got == 0 {
+		t.Fatal("in-memory Resume skipped cloning caller checkpoint")
 	}
 }

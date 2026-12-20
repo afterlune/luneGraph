@@ -213,9 +213,9 @@ func scopePointer(scope FailureScope) *FailureScope { return &scope }
 func nextReady[S any](s Checkpoint[S], running map[string]context.CancelFunc, cursor uint64) *Invocation[S] {
 	s.ScheduleCursor = cursor
 	l := newLive(s, nil)
-	active := make(map[taskRef]context.CancelFunc)
+	active := make(map[runningKey]context.CancelFunc)
 	for id, cancel := range running {
-		active[taskRef{id: id}] = cancel
+		active[runningKey{id: id}] = cancel
 	}
 	ref, ok := l.next(true, active)
 	if !ok {

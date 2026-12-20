@@ -86,7 +86,17 @@ func (r *Runner[S]) applyInput(ctx context.Context, call CallInfo, key string, s
 	if c == nil || c.Apply == nil {
 		return state, fmt.Errorf("unknown continuation %q", key)
 	}
-	return c.Apply(ctx, call, state, value)
+	applyCtx := ctx
+	if c.Timeout > 0 {
+		var cancel context.CancelFunc
+		applyCtx, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
+	out, err = c.Apply(applyCtx, call, state, value)
+	if err == nil && errors.Is(applyCtx.Err(), context.DeadlineExceeded) {
+		err = applyCtx.Err()
+	}
+	return out, err
 }
 
 func panicStack(err error) string {

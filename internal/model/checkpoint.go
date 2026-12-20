@@ -251,7 +251,11 @@ type Options struct {
 	// MaxInvocations limits the number of invocation records retained by one
 	// execution. Zero leaves invocation creation unbounded; negative values are
 	// invalid.
-	MaxInvocations  int
+	MaxInvocations int
+	// DrainTimeout bounds how long a call waits for cancelled in-flight callbacks
+	// to return before detaching them and returning ErrDrainTimeout. Zero waits
+	// indefinitely for cooperative exit; negative values are invalid.
+	DrainTimeout    time.Duration
 	FailureOverride *FailureScope
 }
 

@@ -84,7 +84,7 @@ func TestLiveNextFiltersTasksAndDrainsJoinsAtBudget(t *testing.T) {
 	for _, ref := range []taskRef{{id: "missing"}, {id: "i2"}, {id: "i3"}, {id: "i1"}, {id: "g11", isJoin: true}} {
 		l.enqueue(ref)
 	}
-	running := map[taskRef]context.CancelFunc{{id: "i3"}: func() {}}
+	running := map[runningKey]context.CancelFunc{{id: "i3"}: func() {}}
 	if ref, ok := l.next(false, running); !ok || ref.id != "g11" || !ref.isJoin {
 		t.Fatalf("budget did not drain join: %+v %v", ref, ok)
 	}

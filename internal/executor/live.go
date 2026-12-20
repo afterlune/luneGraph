@@ -9,6 +9,7 @@ import (
 type liveGroup[S any] struct {
 	group        ActivationGroup
 	remaining    int
+	joinedCount  int
 	joinEnqueued bool
 	join         *CompiledJoin[S]
 }
@@ -93,13 +94,17 @@ func initLive[S any](l *live[S], cp Checkpoint[S], runner *Runner[S]) *live[S] {
 	}
 
 	for _, g := range cp.Groups {
-		rem := 0
+		rem, joined := 0, 0
 		for _, b := range g.Branches {
-			if inv, _, ok := l.invocation(b.InvocationID, -1); ok && !inv.Status.Resolved() {
-				rem++
+			if inv, _, ok := l.invocation(b.InvocationID, -1); ok {
+				if !inv.Status.Resolved() {
+					rem++
+				} else if inv.Status == InvocationJoined {
+					joined++
+				}
 			}
 		}
-		l.putGroup(liveGroup[S]{group: g, remaining: rem})
+		l.putGroup(liveGroup[S]{group: g, remaining: rem, joinedCount: joined})
 	}
 
 	for i, inv := range l.invocations {
@@ -237,7 +242,7 @@ func (l *live[S]) deleteInvocation(id string) {
 	l.invocations = l.invocations[:last]
 	if l.invIndex != nil {
 		delete(l.invIndex, id)
-		if len(l.invocations) <= 8 {
+		if len(l.invocations) <= 2 {
 			l.invIndex = nil
 		}
 	}
@@ -332,7 +337,7 @@ func (l *live[S]) deleteGroup(id string) {
 	l.groups = l.groups[:last]
 	if l.groupIndex != nil {
 		delete(l.groupIndex, id)
-		if len(l.groups) <= 8 {
+		if len(l.groups) <= 2 {
 			l.groupIndex = nil
 		}
 	}
@@ -352,16 +357,8 @@ func (l *live[S]) joinEligible(g *liveGroup[S]) bool {
 	if join.Spec.CanMerge != nil {
 		return true
 	}
-	if join.Spec.Quorum > 0 {
-		joined := 0
-		for _, b := range g.group.Branches {
-			if child, _, exists := l.invocation(b.InvocationID, -1); exists && child.Status == InvocationJoined {
-				joined++
-			}
-		}
-		if joined >= join.Spec.Quorum {
-			return true
-		}
+	if join.Spec.Quorum > 0 && g.joinedCount >= join.Spec.Quorum {
+		return true
 	}
 	return false
 }
@@ -389,19 +386,12 @@ func (l *live[S]) enqueueJoinIfReady(id string) {
 	}
 }
 
-func isRunning(running map[taskRef]context.CancelFunc, ref taskRef) bool {
-	if _, busy := running[ref]; busy {
-		return true
-	}
-	for r := range running {
-		if r.id == ref.id && r.isJoin == ref.isJoin {
-			return true
-		}
-	}
-	return false
+func isRunning(running map[runningKey]context.CancelFunc, ref taskRef) bool {
+	_, busy := running[ref.key()]
+	return busy
 }
 
-func (l *live[S]) next(nodes bool, running map[taskRef]context.CancelFunc) (taskRef, bool) {
+func (l *live[S]) next(nodes bool, running map[runningKey]context.CancelFunc) (taskRef, bool) {
 	// First drain eligible joins from joinQueue
 	nJoins := l.joinQueue.len()
 	for range nJoins {
@@ -475,9 +465,13 @@ func (l *live[S]) install(c Change[S]) {
 		if exists {
 			l.readyNodes -= b2i(old.Status == InvocationReady)
 			l.waitingInvocations -= b2i(old.Status == InvocationWaiting)
-			if old.GroupID != "" && !old.Status.Resolved() {
+			if old.GroupID != "" {
 				if g, _, gExists := l.group(old.GroupID, -1); gExists {
-					g.remaining--
+					if !old.Status.Resolved() {
+						g.remaining--
+					} else if old.Status == InvocationJoined {
+						g.joinedCount--
+					}
 				}
 			}
 			oldGroup := old.GroupID
@@ -493,18 +487,26 @@ func (l *live[S]) install(c Change[S]) {
 			oldGroup = old.GroupID
 			l.readyNodes -= b2i(old.Status == InvocationReady)
 			l.waitingInvocations -= b2i(old.Status == InvocationWaiting)
-			if old.GroupID != "" && !old.Status.Resolved() {
+			if old.GroupID != "" {
 				if g, _, gExists := l.group(old.GroupID, -1); gExists {
-					g.remaining--
+					if !old.Status.Resolved() {
+						g.remaining--
+					} else if old.Status == InvocationJoined {
+						g.joinedCount--
+					}
 				}
 			}
 		}
 		slot := l.putInvocation(v)
 		l.readyNodes += b2i(v.Status == InvocationReady)
 		l.waitingInvocations += b2i(v.Status == InvocationWaiting)
-		if v.GroupID != "" && !v.Status.Resolved() {
+		if v.GroupID != "" {
 			if g, _, gExists := l.group(v.GroupID, -1); gExists {
-				g.remaining++
+				if !v.Status.Resolved() {
+					g.remaining++
+				} else if v.Status == InvocationJoined {
+					g.joinedCount++
+				}
 			}
 		}
 		if v.Status == InvocationReady {
@@ -521,17 +523,21 @@ func (l *live[S]) install(c Change[S]) {
 	}
 
 	for _, g := range c.UpsertGroups {
-		rem := 0
+		rem, joined := 0, 0
 		for _, b := range g.Branches {
-			if child, _, exists := l.invocation(b.InvocationID, -1); exists && !child.Status.Resolved() {
-				rem++
+			if child, _, exists := l.invocation(b.InvocationID, -1); exists {
+				if !child.Status.Resolved() {
+					rem++
+				} else if child.Status == InvocationJoined {
+					joined++
+				}
 			}
 		}
 		enqueued := false
 		if existing, _, ok := l.group(g.ID, -1); ok {
 			enqueued = existing.joinEnqueued
 		}
-		l.putGroup(liveGroup[S]{group: g, remaining: rem, joinEnqueued: enqueued})
+		l.putGroup(liveGroup[S]{group: g, remaining: rem, joinedCount: joined, joinEnqueued: enqueued})
 		l.enqueueJoinIfReady(g.ID)
 	}
 }

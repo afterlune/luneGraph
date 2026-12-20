@@ -11,6 +11,15 @@ type taskRef struct {
 	isJoin bool
 }
 
+type runningKey struct {
+	id     string
+	isJoin bool
+}
+
+func (r taskRef) key() runningKey {
+	return runningKey{id: r.id, isJoin: r.isJoin}
+}
+
 // readyQueue owns FIFO storage only. The live position decides task eligibility.
 type readyQueue struct {
 	inline [4]taskRef

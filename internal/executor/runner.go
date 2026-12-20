@@ -20,6 +20,9 @@ func normalizeOptions(opts Options) (Options, error) {
 	if opts.MaxSteps < 0 || opts.MaxConcurrency < 0 || opts.MaxInvocations < 0 {
 		return opts, errors.New("limits must not be negative")
 	}
+	if opts.DrainTimeout < 0 {
+		return opts, errors.New("drain timeout must not be negative")
+	}
 	if opts.FailureOverride != nil && !validScope(*opts.FailureOverride) {
 		return opts, errors.New("invalid failure override")
 	}

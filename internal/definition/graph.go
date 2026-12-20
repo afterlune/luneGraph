@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/afterlune/luneGraph/internal/diagram"
 	"github.com/afterlune/luneGraph/internal/executor"
@@ -148,42 +149,71 @@ func (g *Graph[S]) AddEdge(from, to string) error {
 	return nil
 }
 
-// RegisterContinuation keeps the external payload as bytes and makes each
-// handler's decoded value statically typed.
-func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, model.CallInfo, S, P) (S, error)) error {
+// ContinuationSpec configures a typed continuation handler and optional Apply timeout.
+type ContinuationSpec[S, P any] struct {
+	Key    string
+	Decode func([]byte) (P, error)
+	Apply  func(context.Context, model.CallInfo, S, P) (S, error)
+	// Timeout bounds each Apply attempt after admission. Zero disables it.
+	Timeout time.Duration
+}
+
+// JSONDecode unmarshals a JSON continuation payload into type P.
+func JSONDecode[P any](payload []byte) (P, error) {
+	var value P
+	err := json.Unmarshal(payload, &value)
+	return value, err
+}
+
+// RegisterContinuationSpec registers a typed continuation handler using spec.
+func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]) error {
 	if g == nil {
 		return errors.New("graph is nil")
 	}
-	if !model.ValidName(key) || decode == nil || apply == nil {
+	if !model.ValidName(spec.Key) || spec.Decode == nil || spec.Apply == nil {
 		return errors.New("continuation needs a valid key, decoder and handler")
+	}
+	if spec.Timeout < 0 {
+		return errors.New("continuation timeout must not be negative")
 	}
 	if g.continuations == nil {
 		g.continuations = make(map[string]model.Continuation[S])
 	}
-	if _, exists := g.continuations[key]; exists {
-		return fmt.Errorf("duplicate continuation %q", key)
+	if _, exists := g.continuations[spec.Key]; exists {
+		return fmt.Errorf("duplicate continuation %q", spec.Key)
 	}
-	g.continuations[key] = model.Continuation[S]{
+	g.continuations[spec.Key] = model.Continuation[S]{
 		Decode: func(payload []byte) (any, error) {
-			value, err := decode(payload)
+			value, err := spec.Decode(payload)
 			return continuationValue[P]{value: value}, err
 		},
 		Apply: func(ctx context.Context, call model.CallInfo, state S, value any) (S, error) {
-			return apply(ctx, call, state, value.(continuationValue[P]).value)
+			return spec.Apply(ctx, call, state, value.(continuationValue[P]).value)
 		},
+		Timeout: spec.Timeout,
 	}
 	return nil
+}
+
+// RegisterContinuation keeps the external payload as bytes and makes each
+// handler's decoded value statically typed.
+func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, model.CallInfo, S, P) (S, error)) error {
+	return RegisterContinuationSpec(g, ContinuationSpec[S, P]{
+		Key:    key,
+		Decode: decode,
+		Apply:  apply,
+	})
 }
 
 type continuationValue[P any] struct{ value P }
 
 // RegisterJSONContinuation registers a continuation whose payload is JSON-decoded into type P.
 func RegisterJSONContinuation[S, P any](g *Graph[S], key string, apply func(context.Context, model.CallInfo, S, P) (S, error)) error {
-	return RegisterContinuation(g, key, func(payload []byte) (P, error) {
-		var value P
-		err := json.Unmarshal(payload, &value)
-		return value, err
-	}, apply)
+	return RegisterContinuationSpec(g, ContinuationSpec[S, P]{
+		Key:    key,
+		Decode: JSONDecode[P],
+		Apply:  apply,
+	})
 }
 
 // Compile validates and copies the builder into a concurrent-safe Runner.
@@ -205,6 +235,9 @@ func (g *Graph[S]) Compile(config model.Config[S]) (*executor.Runner[S], error) 
 		join := definition.Joins[i].Spec
 		if join.Quorum > 0 && join.CanMerge != nil {
 			return nil, fmt.Errorf("join %q cannot configure both quorum and can-merge", join.Name)
+		}
+		if join.CanMergeReadOnly && join.CanMerge == nil {
+			return nil, fmt.Errorf("join %q sets CanMergeReadOnly without CanMerge", join.Name)
 		}
 	}
 	definition.ID = config.DefinitionID

@@ -166,6 +166,9 @@ func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResul
 		if !oldStatus.Resolved() {
 			lg.remaining--
 		}
+		if oldStatus != InvocationJoined {
+			lg.joinedCount++
+		}
 		groupID := inv.GroupID
 		l.enqueueJoinIfReady(groupID)
 		l.header.Revision++
@@ -287,6 +290,9 @@ func (r *Runner[S]) commitFastEdge(ctx context.Context, l *live[S], inv *Invocat
 		if !oldStatus.Resolved() {
 			lg.remaining--
 		}
+		if oldStatus != InvocationJoined {
+			lg.joinedCount++
+		}
 		groupID := inv.GroupID
 		l.enqueueJoinIfReady(groupID)
 		l.header.Revision++
@@ -390,6 +396,8 @@ func (r *Runner[S]) commitFastEndBranch(ctx context.Context, l *live[S], inv *In
 	if lg != nil {
 		if !oldStatus.Resolved() {
 			lg.remaining--
+		} else if oldStatus == InvocationJoined {
+			lg.joinedCount--
 		}
 		l.enqueueJoinIfReady(groupID)
 	}
@@ -562,6 +570,9 @@ func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workR
 	if parent.Status.Resolved() && parent.GroupID != "" {
 		if pg, _, pgOk := l.group(parent.GroupID, -1); pgOk {
 			pg.remaining--
+			if parent.Status == InvocationJoined {
+				pg.joinedCount++
+			}
 		}
 		l.enqueueJoinIfReady(parent.GroupID)
 	}

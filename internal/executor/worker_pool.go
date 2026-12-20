@@ -44,3 +44,12 @@ func (p *workerPool[S]) close() {
 		p.workers.Wait()
 	}
 }
+
+// detach closes the task channel without waiting for unresponsive workers.
+// Buffered results allow detached workers to exit and release Limiter permits
+// once their callbacks return.
+func (p *workerPool[S]) detach() {
+	if p.tasks != nil {
+		close(p.tasks)
+	}
+}

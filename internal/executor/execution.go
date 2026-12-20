@@ -3,14 +3,17 @@ package executor
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/afterlune/luneGraph/internal/model"
 	"github.com/afterlune/luneGraph/internal/observation"
 )
 
-// Execution owns the live scheduler state for one run. Its methods must be
-// called by only one goroutine at a time.
+// Execution owns the live scheduler state for one run. Concurrent calls to
+// Advance or Checkpoint while Advance is running fail immediately with
+// ErrConcurrentExecution rather than racing on live state.
 type Execution[S any] struct {
+	mu      sync.RWMutex
 	runner  *Runner[S]
 	live    *live[S]
 	store   Store[S]
@@ -18,18 +21,28 @@ type Execution[S any] struct {
 }
 
 // Pending returns sorted identities for continuations currently waiting on input.
+// If the handle is currently executing Advance, it returns nil without blocking.
 func (e *Execution[S]) Pending() []PendingInvocation {
 	if e == nil || e.live == nil {
 		return nil
 	}
+	if !e.mu.TryRLock() {
+		return nil
+	}
+	defer e.mu.RUnlock()
 	return e.live.pending()
 }
 
 // Checkpoint returns an independent full snapshot, cloning every live state.
+// If the handle is currently executing Advance, it returns ErrConcurrentExecution.
 func (e *Execution[S]) Checkpoint() (Checkpoint[S], error) {
 	if e == nil || e.runner == nil || e.live == nil {
 		return Checkpoint[S]{}, errors.New("execution is nil")
 	}
+	if !e.mu.TryRLock() {
+		return Checkpoint[S]{}, ErrConcurrentExecution
+	}
+	defer e.mu.RUnlock()
 	return e.live.snapshot().Clone(e.runner.clone)
 }
 
@@ -37,6 +50,7 @@ func (e *Execution[S]) Checkpoint() (Checkpoint[S], error) {
 // backed by a Store, it checks the persisted header revision before callbacks.
 // Its observer operation is OperationAdvance; Runner.Resume reports OperationResume.
 // All terminal handles return ErrRunCompleted, with or without a Store or inputs.
+// Concurrent calls on the same handle return ErrConcurrentExecution immediately.
 func (e *Execution[S]) Advance(ctx context.Context, inputs []ResumeInput, opts Options) (result Result[S], retErr error) {
 	if ctx == nil {
 		return Result[S]{Status: StatusFailed}, errors.New("context must not be nil")
@@ -44,6 +58,10 @@ func (e *Execution[S]) Advance(ctx context.Context, inputs []ResumeInput, opts O
 	if e == nil || e.runner == nil || e.live == nil {
 		return Result[S]{Status: StatusFailed}, errors.New("execution is nil")
 	}
+	if !e.mu.TryLock() {
+		return Result[S]{Status: StatusFailed}, ErrConcurrentExecution
+	}
+	defer e.mu.Unlock()
 	r := e.runner
 	obs := observation.New(opts.Observer, r.definitionID, e.live.header.RunID)
 	if obs != nil {

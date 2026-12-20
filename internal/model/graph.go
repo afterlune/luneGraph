@@ -93,16 +93,22 @@ type JoinSpec[S any] struct {
 	Timeout time.Duration
 	Quorum  int
 	// CanMerge is a fast, deterministic, side-effect-free predicate. It may be
-	// called repeatedly as branch outcomes change. It receives cloned parent
-	// and branch states; it must not mutate them or block. A panic is handled as
-	// a join failure according to OnError.
+	// called repeatedly as branch outcomes change. By default it receives cloned
+	// parent and branch states; set CanMergeReadOnly to skip those clones when
+	// the predicate does not mutate any reference fields.
 	CanMerge func(parent S, branches []BranchResult[S]) bool
+	// CanMergeReadOnly skips cloning parent and branch states before calling
+	// CanMerge. Enable only when CanMerge strictly treats inputs as read-only.
+	// Merge still receives freshly cloned parent and joined branch states.
+	CanMergeReadOnly bool
 }
 
 // Continuation adapts an untyped persisted payload to a typed state handler.
 type Continuation[S any] struct {
 	Decode func([]byte) (any, error)
 	Apply  func(context.Context, CallInfo, S, any) (S, error)
+	// Timeout bounds each Apply attempt after admission. Zero disables it.
+	Timeout time.Duration
 }
 
 // Config identifies a compiled graph and defines how state is copied.

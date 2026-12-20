@@ -134,6 +134,10 @@ var (
 	ErrRunCompleted = model.ErrRunCompleted
 	// ErrRunFailed reports a persisted execution-level failure after recovery.
 	ErrRunFailed = model.ErrRunFailed
+	// ErrConcurrentExecution reports concurrent use of one Execution handle.
+	ErrConcurrentExecution = model.ErrConcurrentExecution
+	// ErrDrainTimeout reports that callbacks did not return before Options.DrainTimeout elapsed.
+	ErrDrainTimeout = model.ErrDrainTimeout
 	// ErrInterrupted is the default cause returned by Interrupt(nil).
 	ErrInterrupted = model.ErrInterrupted
 )
@@ -145,6 +149,17 @@ func New[S any](entry string) *Graph[S] { return definition.New[S](entry) }
 // continuation Apply callbacks. Share its pointer across Options and runners.
 // Capacity must be positive. Waiting responds to context cancellation.
 func NewLimiter(capacity int) (*Limiter, error) { return limit.New(capacity) }
+
+// ContinuationSpec configures a typed continuation handler and optional Apply timeout.
+type ContinuationSpec[S, P any] = definition.ContinuationSpec[S, P]
+
+// JSONDecode unmarshals a JSON continuation payload into type P.
+func JSONDecode[P any](payload []byte) (P, error) { return definition.JSONDecode[P](payload) }
+
+// RegisterContinuationSpec registers a typed continuation handler using spec.
+func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]) error {
+	return definition.RegisterContinuationSpec(g, spec)
+}
 
 // RegisterContinuation adapts a typed continuation handler to persisted bytes.
 // Apply receives a CallInfo whose CallID remains stable across recovery replays.

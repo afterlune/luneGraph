@@ -21,7 +21,7 @@ func assertLiveCounts(t *testing.T, l *live[int]) {
 		t.Fatalf("counts ready=%d/%d waiting=%d/%d", ready, l.readyNodes, waiting, l.waitingInvocations)
 	}
 	for _, g := range cp.Groups {
-		unresolved := 0
+		unresolved, joined := 0, 0
 		for _, branch := range g.Branches {
 			id := branch.InvocationID
 			found := false
@@ -33,6 +33,8 @@ func assertLiveCounts(t *testing.T, l *live[int]) {
 				switch inv.Status {
 				case InvocationReady, InvocationWaiting, InvocationGroup:
 					unresolved++
+				case InvocationJoined:
+					joined++
 				}
 			}
 			if !found {
@@ -40,8 +42,8 @@ func assertLiveCounts(t *testing.T, l *live[int]) {
 			}
 		}
 		lg, _, ok := l.group(g.ID, -1)
-		if !ok || lg.remaining != unresolved {
-			t.Fatalf("group %s remaining=%d want=%d", g.ID, lg.remaining, unresolved)
+		if !ok || lg.remaining != unresolved || lg.joinedCount != joined {
+			t.Fatalf("group %s remaining=%d/%d joined=%d/%d", g.ID, lg.remaining, unresolved, lg.joinedCount, joined)
 		}
 	}
 }

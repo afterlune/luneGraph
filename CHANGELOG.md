@@ -4,6 +4,15 @@
 
 ### Added
 
+- Add `ErrConcurrentExecution` with non-blocking concurrent-use protection on
+  `Execution` handles (`Advance`, `Checkpoint`, `Pending`).
+- Add `ContinuationSpec`, `RegisterContinuationSpec`, and `JSONDecode` with
+  optional per-attempt `Apply` timeout (`Timeout`).
+- Add `JoinSpec.CanMergeReadOnly` to skip speculative `CanMerge` state cloning
+  for read-only predicates while preserving fresh clones for `Merge`.
+- Add `Options.DrainTimeout` and `ErrDrainTimeout` to detach unresponsive
+  callbacks after a deadline (detached workers release `Limiter` permits only
+  when their callback returns).
 - Export `checkpoint.ValidateCheckpointHeader`, `checkpoint.ValidateChange`,
   `checkpoint.ValidateAdvance`, and `checkpoint.ValidName` for external
   `graph.Store[S]` implementations.
@@ -25,6 +34,12 @@
 
 ### Performance and architecture
 
+- Skip redundant full `Checkpoint.Clone` in durable `Resume` when `Store.Load`
+  already returns an owned checkpoint.
+- Track incremental `joinedCount` for O(1) `Quorum` evaluation, add index
+  hysteresis in `live` (`>8` build, `<=2` drop), switch scheduler `running`
+  keys to `{id, isJoin}` for O(1) lookups, and lazily index `observation.Session`
+  pending callbacks.
 - Run serial root nodes through the shared task and commit paths. The driver still
   executes tasks synchronously when no concurrent work can be dispatched.
 
