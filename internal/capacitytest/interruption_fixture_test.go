@@ -183,22 +183,22 @@ func interruptionRunner(t testing.TB, width int, c *interruptionController) *gra
 	addNode(t, g, "boundary", func(_ context.Context, call graph.CallInfo, s state) (graph.Transition[state], error) {
 		c.begin(call.RunID)
 		defer c.finish(call.RunID)
-		return graph.Wait(s, "advance", "fork"), nil
+		return graph.Wait(s, "advance"), nil
 	})
 	addEdge(t, g, "join", "boundary")
 	addEdge(t, g, "boundary", "fork")
-	if err := graph.RegisterJSONContinuation(g, "advance", func(_ context.Context, call graph.CallInfo, s state, input int) (state, error) {
+	if err := graph.RegisterJSONContinuation(g, "advance", func(_ context.Context, call graph.CallInfo, s state, input int) (graph.Transition[state], error) {
 		c.begin(call.RunID)
 		defer c.finish(call.RunID)
 		if input != 1 {
-			return s, fmt.Errorf("invalid input %d", input)
+			return graph.To(s, "fork"), fmt.Errorf("invalid input %d", input)
 		}
 		if err := c.attempt(call, "apply", s); err != nil {
 			s.Values["uncommitted"] = 99
-			return s, err
+			return graph.To(s, "fork"), err
 		}
 		s.Values["inputs"]++
-		return s, nil
+		return graph.To(s, "fork"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

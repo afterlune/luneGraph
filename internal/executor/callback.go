@@ -76,7 +76,7 @@ func (r *Runner[S]) decodeInput(id, key string, payload []byte) (out any, err er
 	return c.Decode(payload)
 }
 
-func (r *Runner[S]) applyInput(ctx context.Context, call CallInfo, key string, state S, value any) (out S, err error) {
+func (r *Runner[S]) applyInput(ctx context.Context, call CallInfo, key string, state S, value any) (out Transition[S], err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = panicAsError("apply "+key, call.InvocationID, recovered)
@@ -84,7 +84,7 @@ func (r *Runner[S]) applyInput(ctx context.Context, call CallInfo, key string, s
 	}()
 	c := r.continuation(key)
 	if c == nil || c.Apply == nil {
-		return state, fmt.Errorf("unknown continuation %q", key)
+		return out, fmt.Errorf("unknown continuation %q", key)
 	}
 	applyCtx := ctx
 	if c.Timeout > 0 {
@@ -147,19 +147,19 @@ func (r *Runner[S]) observedDecode(ctx context.Context, obs *observation.Session
 	return out, err
 }
 
-func (r *Runner[S]) observedApply(ctx context.Context, obs *observation.Session, revision uint64, call CallInfo, inv Invocation[S], state S, value any) (S, error) {
+func (r *Runner[S]) observedApply(ctx context.Context, obs *observation.Session, revision uint64, call CallInfo, inv Invocation[S], state S, value any) (Transition[S], error) {
 	if obs == nil {
 		return r.applyInput(ctx, call, inv.Continuation, state, value)
 	}
 	span := obs.Begin(ctx, callbackEvent(model.OperationApply, revision, call, inv.Node, inv.Continuation))
 	out, err := r.applyInput(ctx, call, inv.Continuation, state, value)
-	span.End(ctx, model.Event{Revision: revision, Err: err})
+	span.End(ctx, model.Event{Revision: revision, Action: model.ReadTransition(out).Action, Err: err})
 	return out, err
 }
 
-func (r *Runner[S]) limitedApply(ctx context.Context, limiter *limit.Limiter, obs *observation.Session, revision uint64, call CallInfo, inv Invocation[S], state S, value any) (S, error) {
+func (r *Runner[S]) limitedApply(ctx context.Context, limiter *limit.Limiter, obs *observation.Session, revision uint64, call CallInfo, inv Invocation[S], state S, value any) (Transition[S], error) {
 	if err := limit.Acquire(ctx, limiter); err != nil {
-		var zero S
+		var zero Transition[S]
 		return zero, err
 	}
 	defer limit.Release(limiter)

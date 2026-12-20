@@ -36,7 +36,7 @@ func TestSlogLevelsAndMetadata(t *testing.T) {
 			if failed {
 				wantLevel = "ERROR"
 			}
-			if fields["level"] != wantLevel || fields["operation"] != string(operation) || fields["phase"] != "finished" || fields["operation_id"] != float64(7) || fields["run_id"] != "run" || fields["machine_id"] != "machine" || fields["invocation_id"] != "i1" || fields["call_id"] != "c2" || fields["node"] != "worker/work" || fields["continuation"] != "worker/input" || fields["revision"] != float64(9) || fields["duration"] != float64(time.Second) || fields["status"] != "waiting" || fields["action"] != float64(graph.ActionWait) || fields["event_time"] != event.Time.Format(time.RFC3339Nano) {
+			if fields["level"] != wantLevel || fields["operation"] != string(operation) || fields["phase"] != "finished" || fields["operation_id"] != float64(7) || fields["run_id"] != "run" || fields["definition_id"] != "machine" || fields["invocation_id"] != "i1" || fields["call_id"] != "c2" || fields["node"] != "worker/work" || fields["continuation"] != "worker/input" || fields["revision"] != float64(9) || fields["duration"] != float64(time.Second) || fields["status"] != "waiting" || fields["action"] != float64(graph.ActionWait) || fields["event_time"] != event.Time.Format(time.RFC3339Nano) {
 				t.Fatalf("metadata = %+v", fields)
 			}
 			if failed && fields["error"] != event.Err.Error() {

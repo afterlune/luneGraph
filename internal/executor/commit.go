@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/afterlune/luneGraph/internal/model"
 	"github.com/afterlune/luneGraph/internal/observation"
@@ -127,8 +128,9 @@ func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResul
 		updatedInv.Status = InvocationJoined
 		updatedInv.CallID = ""
 		updatedInv.Node = lg.group.JoinNode
-		updatedInv.Next = nil
 		updatedInv.Continuation = ""
+		updatedInv.WakeAt = time.Time{}
+		updatedInv.Attempt = 0
 
 		if store != nil {
 			h := l.header.Clone()
@@ -179,14 +181,7 @@ func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResul
 		edge := n.ReturnEdge
 		return r.commitFastEdge(ctx, l, inv, slot, lg, tr.State, edge, cursor, store, obs)
 	case ActionWait:
-		if len(tr.Targets) > 0 || r.validateWait(tr.Continuation, l.header.NextID) != nil {
-			return false, "", nil
-		}
-		expectedJoin := ""
-		if lg != nil {
-			expectedJoin = lg.group.JoinNode
-		}
-		if r.checkWaitTarget(n, inv, tr.Target, expectedJoin) != nil {
+		if r.validateWait(tr.Continuation, l.header.NextID) != nil {
 			return false, "", nil
 		}
 
@@ -195,7 +190,7 @@ func (r *Runner[S]) tryCommitFast(ctx context.Context, l *live[S], out workResul
 		callID := model.AllocID(&nextID, "c")
 
 		updatedInv := *inv
-		setWaiting(&updatedInv, tr.State, callID, tr.Continuation, []string{tr.Target})
+		setWaiting(&updatedInv, tr.State, callID, tr.Continuation)
 
 		if store != nil {
 			h := l.header.Clone()
@@ -245,7 +240,8 @@ func (r *Runner[S]) commitFastEdge(ctx context.Context, l *live[S], inv *Invocat
 		updatedInv := *inv
 		updatedInv.State = state
 		updatedInv.Continuation = ""
-		updatedInv.Next = nil
+		updatedInv.WakeAt = time.Time{}
+		updatedInv.Attempt = 0
 		updatedInv.Status = InvocationJoined
 		updatedInv.CallID = ""
 		updatedInv.Node = edge.Target
@@ -298,7 +294,8 @@ func (r *Runner[S]) commitFastEdge(ctx context.Context, l *live[S], inv *Invocat
 	updatedInv := *inv
 	updatedInv.State = state
 	updatedInv.Continuation = ""
-	updatedInv.Next = nil
+	updatedInv.WakeAt = time.Time{}
+	updatedInv.Attempt = 0
 	updatedInv.Status = InvocationReady
 	updatedInv.CallID = callID
 	updatedInv.Node = edge.Target
@@ -347,8 +344,9 @@ func (r *Runner[S]) commitFastEndBranch(ctx context.Context, l *live[S], inv *In
 	}
 	updatedInv.Status = InvocationEnded
 	updatedInv.CallID = ""
-	updatedInv.Next = nil
 	updatedInv.Continuation = ""
+	updatedInv.WakeAt = time.Time{}
+	updatedInv.Attempt = 0
 
 	if store != nil {
 		h := l.header.Clone()
@@ -435,7 +433,8 @@ func (r *Runner[S]) tryCommitFastFanOut(ctx context.Context, l *live[S], parent 
 	updatedParent.CallID = ""
 	updatedParent.ChildGroupID = groupID
 	updatedParent.Continuation = ""
-	updatedParent.Next = nil
+	updatedParent.WakeAt = time.Time{}
+	updatedParent.Attempt = 0
 
 	for branchIndex, branch := range branches {
 		childID := model.AllocID(&nextID, "i")
@@ -563,6 +562,8 @@ func (r *Runner[S]) tryCommitFastJoin(ctx context.Context, l *live[S], out workR
 	nextID := l.header.NextID
 	updatedParent := *parent
 	updatedParent.ChildGroupID = ""
+	updatedParent.WakeAt = time.Time{}
+	updatedParent.Attempt = 0
 	if joinNode == "" {
 		updatedParent.Status = InvocationEnded
 		updatedParent.CallID = ""

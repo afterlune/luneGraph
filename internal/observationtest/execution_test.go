@@ -54,14 +54,14 @@ func TestLoopBudgetAndResumeEvents(t *testing.T) {
 func TestAdvanceAndResumeHaveDistinctOperations(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "input", "done"), nil
+		return graph.Wait(state, "input"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.EndExecution(state), nil
 	})
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, state, input int) (int, error) {
-		return state + input, nil
+	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, state, input int) (graph.Transition[int], error) {
+		return graph.To(state+input, "done"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

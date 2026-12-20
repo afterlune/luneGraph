@@ -19,18 +19,18 @@ func TestGroupResumeBatchCommitBoundaries(t *testing.T) {
 				})
 				for _, name := range []string{"a", "b"} {
 					addNode(t, g, name, func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
-						return graph.Wait(s, "advance", "join"), nil
+						return graph.Wait(s, "advance"), nil
 					})
 					addEdge(t, g, "fork", name)
 				}
 				boom := errors.New("injected group fault")
 				armed := false
 				var applies, joins []string
-				if err := graph.RegisterContinuation(g, "advance", func(p []byte) (bool, error) { return string(p) == "b", nil }, func(_ context.Context, call graph.CallInfo, s state, second bool) (state, error) {
+				if err := graph.RegisterContinuation(g, "advance", func(p []byte) (bool, error) { return string(p) == "b", nil }, func(_ context.Context, call graph.CallInfo, s state, second bool) (graph.Transition[state], error) {
 					applies = append(applies, call.CallID)
 					s.Total = 1
 
-					return s, nil
+					return graph.To(s, "join"), nil
 				}); err != nil {
 					t.Fatal(err)
 				}

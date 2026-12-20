@@ -150,12 +150,12 @@ func TestPendingResumeInputExample(t *testing.T) {
 				var applies int
 				g := graph.New[int]("wait")
 				node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-					return graph.Wait(s, "add", "wait"), nil
+					return graph.Wait(s, "add"), nil
 				})
 				edge(t, g, "wait", "wait")
-				if err := graph.RegisterJSONContinuation(g, "add", func(_ context.Context, _ graph.CallInfo, s, n int) (int, error) {
+				if err := graph.RegisterJSONContinuation(g, "add", func(_ context.Context, _ graph.CallInfo, s, n int) (graph.Transition[int], error) {
 					applies++
-					return s + n, nil
+					return graph.To(s+n, "wait"), nil
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -194,14 +194,14 @@ func TestDurableResumeSkipsRedundantFullClone(t *testing.T) {
 	var clones atomic.Int32
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.Wait(s, "in", "done"), nil
+		return graph.Wait(s, "in"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 		return graph.EndExecution(s), nil
 	})
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterJSONContinuation(g, "in", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) {
-		return s + p, nil
+	if err := graph.RegisterJSONContinuation(g, "in", func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
+		return graph.To(s+p, "done"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

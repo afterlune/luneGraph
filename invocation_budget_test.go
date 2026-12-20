@@ -156,7 +156,7 @@ func TestContinuationFanOutBudgetRetainsOriginalWait(t *testing.T) {
 	var applyCallIDs []string
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "resume", "left", "right"), nil
+		return graph.Wait(state, "resume"), nil
 	})
 	node(t, g, "left", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.CompleteBranch(state), nil
@@ -178,9 +178,9 @@ func TestContinuationFanOutBudgetRetainsOriginalWait(t *testing.T) {
 	edge(t, g, "wait", "left")
 	edge(t, g, "wait", "right")
 	edge(t, g, "joined", "finish")
-	if err := graph.RegisterJSONContinuation(g, "resume", func(_ context.Context, call graph.CallInfo, state, input int) (int, error) {
+	if err := graph.RegisterJSONContinuation(g, "resume", func(_ context.Context, call graph.CallInfo, state, input int) (graph.Transition[int], error) {
 		applyCallIDs = append(applyCallIDs, call.CallID)
-		return state + input, nil
+		return graph.To(state+input, "left", "right"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

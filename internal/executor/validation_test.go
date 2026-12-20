@@ -93,22 +93,16 @@ func TestValidateCheckpointHeaderAndInvocationInvariants(t *testing.T) {
 		}},
 		{"negative branch index", func(s *Checkpoint[int]) { s.Invocations[0].BranchIndex = -1 }},
 		{"branch index without group", func(s *Checkpoint[int]) { s.Invocations[0].BranchIndex = 1 }},
+		{"negative attempt", func(s *Checkpoint[int]) { s.Invocations[0].Attempt = -1 }},
 		{"stray continuation key", func(s *Checkpoint[int]) { s.Invocations[0].Status = InvocationReady }},
-		{"stray next targets", func(s *Checkpoint[int]) {
-			s.Invocations[0].Status = InvocationReady
-			s.Invocations[0].Continuation = ""
-		}},
 		{"stray child group", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationReady
 			s.Invocations[0].Continuation = ""
-			s.Invocations[0].Next = nil
 			s.Invocations[0].ChildGroupID = "g8"
 		}},
 		{"active callback missing", func(s *Checkpoint[int]) { s.Invocations[0].CallID = "" }},
 		{"unknown active node", func(s *Checkpoint[int]) { s.Invocations[0].Node = "missing" }},
 		{"unknown continuation", func(s *Checkpoint[int]) { s.Invocations[0].Continuation = "missing" }},
-		{"empty waiting targets", func(s *Checkpoint[int]) { s.Invocations[0].Next = nil }},
-		{"unknown waiting target", func(s *Checkpoint[int]) { s.Invocations[0].Next = []string{"missing"} }},
 		{"group parent callback ID", func(s *Checkpoint[int]) { s.Invocations[0].Status = InvocationGroup }},
 		{"group parent unknown node", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationGroup
@@ -118,13 +112,11 @@ func TestValidateCheckpointHeaderAndInvocationInvariants(t *testing.T) {
 		{"inactive callback ID", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationEnded
 			s.Invocations[0].Continuation = ""
-			s.Invocations[0].Next = nil
 		}},
 		{"invalid status", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationStatus(255)
 			s.Invocations[0].CallID = ""
 			s.Invocations[0].Continuation = ""
-			s.Invocations[0].Next = nil
 		}},
 		{"group parent missing child group", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationGroup
@@ -135,13 +127,11 @@ func TestValidateCheckpointHeaderAndInvocationInvariants(t *testing.T) {
 			s.Invocations[0].Status = InvocationJoined
 			s.Invocations[0].CallID = ""
 			s.Invocations[0].Continuation = ""
-			s.Invocations[0].Next = nil
 		}},
 		{"no active invocation", func(s *Checkpoint[int]) {
 			s.Invocations[0].Status = InvocationFailed
 			s.Invocations[0].CallID = ""
 			s.Invocations[0].Continuation = ""
-			s.Invocations[0].Next = nil
 		}},
 	}
 	for _, test := range tests {
@@ -152,13 +142,6 @@ func TestValidateCheckpointHeaderAndInvocationInvariants(t *testing.T) {
 				t.Fatalf("validateCheckpoint error = %v", err)
 			}
 		})
-	}
-
-	joinRunner := executorTestRunner(t, "pause", []NodeSpec[int]{executorTestNode("pause", executorTestEnd, FailInvocation)}, []JoinSpec[int]{{Name: "joined", FanOutSource: "fork", Merge: func(context.Context, CallInfo, int, []BranchResult[int]) (int, error) { return 0, nil }}}, map[string][]string{"pause": {"joined"}}, map[string]Continuation[int]{"resume": {Decode: func([]byte) (any, error) { return nil, nil }, Apply: func(context.Context, CallInfo, int, any) (int, error) { return 0, nil }}}, nil)
-	wrongJoin := copyCheckpoint(base)
-	wrongJoin.Invocations[0].Next = []string{"joined"}
-	if err := joinRunner.validateCheckpoint(wrongJoin); !errors.Is(err, ErrInvalidCheckpoint) {
-		t.Fatalf("waiting invocation reached join outside its group: %v", err)
 	}
 }
 

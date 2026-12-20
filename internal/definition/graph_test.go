@@ -24,7 +24,9 @@ func TestGraphBuilderValidation(t *testing.T) {
 	if err := nilGraph.AddEdge("a", "b"); err == nil {
 		t.Fatal("nil graph accepted edge")
 	}
-	if err := RegisterContinuation[int, int](nil, "key", func([]byte) (int, error) { return 0, nil }, func(context.Context, model.CallInfo, int, int) (int, error) { return 0, nil }); err == nil {
+	if err := RegisterContinuation[int, int](nil, "key", func([]byte) (int, error) { return 0, nil }, func(context.Context, model.CallInfo, int, int) (model.Transition[int], error) {
+		return model.EndExecution(0), nil
+	}); err == nil {
 		t.Fatal("nil graph accepted continuation")
 	}
 
@@ -106,7 +108,9 @@ func TestGraphBuilderValidation(t *testing.T) {
 	}
 
 	decode := func([]byte) (int, error) { return 1, nil }
-	apply := func(_ context.Context, _ model.CallInfo, state, value int) (int, error) { return state + value, nil }
+	apply := func(_ context.Context, _ model.CallInfo, state, value int) (model.Transition[int], error) {
+		return model.To(state+value, "after"), nil
+	}
 	for _, register := range []func() error{
 		func() error { return RegisterContinuation[int, int](g, "", decode, apply) },
 		func() error { return RegisterContinuation[int, int](g, "nil-decode", nil, apply) },
@@ -127,9 +131,9 @@ func TestGraphBuilderValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := continuation.Apply(context.Background(), model.CallInfo{}, 4, value)
-	if err != nil || state != 5 {
-		t.Fatalf("typed continuation = %d, %v", state, err)
+	tr, err := continuation.Apply(context.Background(), model.CallInfo{}, 4, value)
+	if err != nil || model.ReadTransition(tr).State != 5 {
+		t.Fatalf("typed continuation = %+v, %v", tr, err)
 	}
 }
 
@@ -137,13 +141,15 @@ func TestExpandRewritesMountedGraphAndContinuationNames(t *testing.T) {
 	child := New[int]("begin")
 	var originalTargets = []string{"finish"}
 	addDefinitionNode(t, child, "begin", func(_ context.Context, _ model.CallInfo, state int) (model.Transition[int], error) {
-		return model.Wait(state, "resume", originalTargets[0]), nil
+		return model.Wait(state, "resume"), nil
 	})
 	addDefinitionNode(t, child, "finish", func(_ context.Context, _ model.CallInfo, state int) (model.Transition[int], error) {
 		return model.Return(state), nil
 	})
 	addDefinitionEdge(t, child, "begin", "finish")
-	if err := RegisterContinuation[int, int](child, "resume", func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ model.CallInfo, state, value int) (int, error) { return state + value, nil }); err != nil {
+	if err := RegisterContinuation[int, int](child, "resume", func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ model.CallInfo, state, value int) (model.Transition[int], error) {
+		return model.To(state+value, originalTargets[0]), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -187,8 +193,26 @@ func TestExpandRewritesMountedGraphAndContinuationNames(t *testing.T) {
 		t.Fatalf("parent transition = %+v, %v", start, err)
 	}
 	childTransition, err := beginNode.Spec.Run(context.Background(), model.CallInfo{}, 3)
-	if err != nil || model.ReadTransition(childTransition).Continuation != "worker/resume" || !reflect.DeepEqual(model.ReadTransition(childTransition).AllTargets(), []string{"worker/finish"}) || originalTargets[0] != "finish" {
-		t.Fatalf("child transition = %+v, original targets=%v, err=%v", childTransition, originalTargets, err)
+	if err != nil || model.ReadTransition(childTransition).Continuation != "worker/resume" || len(model.ReadTransition(childTransition).AllTargets()) != 0 {
+		t.Fatalf("child transition = %+v, err=%v", childTransition, err)
+	}
+	var resumed model.CompiledContinuation[int]
+	for _, c := range compiled.Continuations {
+		if c.Key == "worker/resume" {
+			resumed = c
+			break
+		}
+	}
+	if resumed.Key == "" {
+		t.Fatalf("missing continuation worker/resume in %+v", compiled.Continuations)
+	}
+	decoded, err := resumed.Cont.Decode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := resumed.Cont.Apply(context.Background(), model.CallInfo{}, 3, decoded)
+	if err != nil || !reflect.DeepEqual(model.ReadTransition(applied).AllTargets(), []string{"worker/finish"}) || originalTargets[0] != "finish" {
+		t.Fatalf("applied continuation = %+v, original targets=%v, err=%v", applied, originalTargets, err)
 	}
 }
 
@@ -477,8 +501,8 @@ func addDefinitionEdge(t *testing.T, g *Graph[int], from, to string) {
 
 func registerDefinitionContinuation(t *testing.T, g *Graph[int], key string) {
 	t.Helper()
-	if err := RegisterContinuation[int, int](g, key, func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ model.CallInfo, state, value int) (int, error) {
-		return state + value, nil
+	if err := RegisterContinuation[int, int](g, key, func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ model.CallInfo, state, value int) (model.Transition[int], error) {
+		return model.EndExecution(state + value), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

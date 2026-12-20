@@ -52,7 +52,7 @@ func TestIllegalTransitionIsTopLevel(t *testing.T) {
 	for _, tr := range []graph.Transition[int]{
 		{},
 		graph.To(1, "missing"),
-		graph.Wait(1, "missing", "next"),
+		graph.Wait(1, "missing"),
 	} {
 		g := graph.New[int](graph.Start)
 		node(t, g, graph.Start, func(context.Context, graph.CallInfo, int) (graph.Transition[int], error) { return tr, nil })
@@ -131,27 +131,57 @@ func TestCloneAndMergePanics(t *testing.T) {
 }
 
 func TestWrongJoinIsTransitionError(t *testing.T) {
-	g := graph.New[int](graph.Start)
-	node(t, g, graph.Start, func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.Wait(v, "input", "join"), nil
+	t.Run("direct node transition", func(t *testing.T) {
+		g := graph.New[int](graph.Start)
+		node(t, g, graph.Start, func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
+			return graph.To(v, "join"), nil
+		})
+		node(t, g, "other", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
+			return graph.EndBranch[int](), nil
+		})
+		if err := g.AddJoin(graph.JoinSpec[int]{Name: "join", FanOutSource: "other", Merge: func(_ context.Context, _ graph.CallInfo, _ int, branches []graph.BranchResult[int]) (int, error) {
+			return 0, nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		edge(t, g, graph.Start, "join")
+		_, out, err := intRunner(t, g).Start(context.Background(), "wrong-join-direct", 0, nil, graph.Options{})
+		var transitionErr *graph.TransitionError
+		if !errors.As(err, &transitionErr) || out.Header.Revision != 1 {
+			t.Fatalf("wrong join direct = %+v, %v", out, err)
+		}
 	})
-	node(t, g, "other", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.EndBranch[int](), nil
+
+	t.Run("continuation transition", func(t *testing.T) {
+		g := graph.New[int](graph.Start)
+		node(t, g, graph.Start, func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
+			return graph.Wait(v, "input"), nil
+		})
+		node(t, g, "other", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
+			return graph.EndBranch[int](), nil
+		})
+		if err := g.AddJoin(graph.JoinSpec[int]{Name: "join", FanOutSource: "other", Merge: func(_ context.Context, _ graph.CallInfo, _ int, branches []graph.BranchResult[int]) (int, error) {
+			return 0, nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		edge(t, g, graph.Start, "join")
+		if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+			return graph.To(state, "join"), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		exec, paused, err := intRunner(t, g).Start(context.Background(), "wrong-join", 0, nil, graph.Options{})
+		if err != nil || paused.Status != graph.StatusWaiting || paused.Header.Revision != 2 {
+			t.Fatalf("pause = %+v, %v", paused, err)
+		}
+		pending := exec.Pending()
+		out, err := exec.Advance(context.Background(), []graph.ResumeInput{{InvocationID: pending[0].InvocationID, CallID: pending[0].CallID}}, graph.Options{})
+		var transitionErr *graph.TransitionError
+		if !errors.As(err, &transitionErr) || out.Header.Revision != 2 {
+			t.Fatalf("wrong join apply = %+v, %v", out, err)
+		}
 	})
-	if err := g.AddJoin(graph.JoinSpec[int]{Name: "join", FanOutSource: "other", Merge: func(_ context.Context, _ graph.CallInfo, _ int, branches []graph.BranchResult[int]) (int, error) {
-		return 0, nil
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	edge(t, g, graph.Start, "join")
-	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
-		t.Fatal(err)
-	}
-	_, out, err := intRunner(t, g).Start(context.Background(), "wrong-join", 0, nil, graph.Options{})
-	var transitionErr *graph.TransitionError
-	if !errors.As(err, &transitionErr) || out.Header.Revision != 1 {
-		t.Fatalf("wrong join = %+v, %v", out, err)
-	}
 }
 
 func TestContinuationPanics(t *testing.T) {
@@ -159,7 +189,7 @@ func TestContinuationPanics(t *testing.T) {
 		t.Run(panicPhase, func(t *testing.T) {
 			g := graph.New[int]("wait")
 			node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-				return graph.Wait(v, "input", "done"), nil
+				return graph.Wait(v, "input"), nil
 			})
 			node(t, g, "done", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
 				return graph.EndExecution(v), nil
@@ -170,11 +200,11 @@ func TestContinuationPanics(t *testing.T) {
 					panic("decoder")
 				}
 				return 2, nil
-			}, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) {
+			}, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
 				if panicPhase == "apply" {
 					panic("apply")
 				}
-				return state + value, nil
+				return graph.To(state+value, "join"), nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -200,13 +230,15 @@ func TestContinuationPanics(t *testing.T) {
 func TestStoreCheckpointIsAuthoritative(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.Wait(v, "add", "done"), nil
+		return graph.Wait(v, "add"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
 		return graph.EndExecution(v), nil
 	})
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterContinuation(g, "add", func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) { return state + value, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "add", func([]byte) (int, error) { return 1, nil }, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+		return graph.To(state+value, "done"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)
@@ -231,10 +263,12 @@ func TestStoreCheckpointIsAuthoritative(t *testing.T) {
 func TestMalformedCheckpointRejected(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.Wait(v, "input", "wait"), nil
+		return graph.Wait(v, "input"), nil
 	})
 	edge(t, g, "wait", "wait")
-	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+		return graph.To(state, "join"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)

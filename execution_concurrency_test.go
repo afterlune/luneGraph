@@ -13,7 +13,7 @@ func TestExecutionConcurrentUseGuard(t *testing.T) {
 	release := make(chan struct{})
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.Wait(s, "go", "work"), nil
+		return graph.Wait(s, "go"), nil
 	})
 	node(t, g, "work", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 		close(entered)
@@ -21,8 +21,8 @@ func TestExecutionConcurrentUseGuard(t *testing.T) {
 		return graph.EndExecution(s), nil
 	})
 	edge(t, g, "wait", "work")
-	if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) {
-		return s + p, nil
+	if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
+		return graph.To(s+p, "work"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

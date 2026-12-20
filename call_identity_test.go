@@ -80,7 +80,7 @@ func TestContinuationCallIDSurvivesRecoveryAfterRejectedCommit(t *testing.T) {
 	var calls []graph.CallInfo
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "add", "done"), nil
+		return graph.Wait(state, "add"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.EndExecution(state), nil
@@ -88,12 +88,12 @@ func TestContinuationCallIDSurvivesRecoveryAfterRejectedCommit(t *testing.T) {
 	edge(t, g, "wait", "done")
 	if err := graph.RegisterContinuation(g, "add", func(data []byte) (int, error) {
 		return strconv.Atoi(string(data))
-	}, func(_ context.Context, call graph.CallInfo, state, input int) (int, error) {
+	}, func(_ context.Context, call graph.CallInfo, state, input int) (graph.Transition[int], error) {
 		calls = append(calls, call)
 		if len(calls) == 1 {
 			store.reject.Store(true)
 		}
-		return state + input, nil
+		return graph.To(state+input, "done"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestCallInfoMetadata(t *testing.T) {
 	}
 	node(t, g, "pause", func(_ context.Context, call graph.CallInfo, state int) (graph.Transition[int], error) {
 		nodeCalls = append(nodeCalls, call)
-		return graph.Wait(state, "add_input", "finish"), nil
+		return graph.Wait(state, "add_input"), nil
 	})
 	node(t, g, "finish", func(_ context.Context, call graph.CallInfo, state int) (graph.Transition[int], error) {
 		nodeCalls = append(nodeCalls, call)
@@ -207,9 +207,9 @@ func TestCallInfoMetadata(t *testing.T) {
 	edge(t, g, "join", "pause")
 	edge(t, g, "pause", "finish")
 
-	if err := graph.RegisterJSONContinuation(g, "add_input", func(_ context.Context, call graph.CallInfo, state int, delta int) (int, error) {
+	if err := graph.RegisterJSONContinuation(g, "add_input", func(_ context.Context, call graph.CallInfo, state int, delta int) (graph.Transition[int], error) {
 		contCalls = append(contCalls, call)
-		return state + delta, nil
+		return graph.To(state+delta, "finish"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

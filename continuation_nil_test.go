@@ -24,19 +24,19 @@ func checkContinuationPayload[P any](t *testing.T, want P, jsonInput bool) {
 	t.Helper()
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.Wait(s, "input", "done"), nil
+		return graph.Wait(s, "input"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 		return graph.EndExecution(s), nil
 	})
 	edge(t, g, "wait", "done")
 	applied := 0
-	apply := func(_ context.Context, _ graph.CallInfo, s int, got P) (int, error) {
+	apply := func(_ context.Context, _ graph.CallInfo, s int, got P) (graph.Transition[int], error) {
 		applied++
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("payload = %#v, want %#v", got, want)
 		}
-		return s + 1, nil
+		return graph.To(s+1, "done"), nil
 	}
 	var err error
 	if jsonInput {

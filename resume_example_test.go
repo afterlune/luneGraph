@@ -55,10 +55,10 @@ func resumeExampleRunner(applied func(graph.CallInfo)) (*graph.Runner[int], erro
 			return graph.To(s, "left", "right"), nil
 		}},
 		{Name: "left", Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-			return graph.Wait(s, "add", "sum"), nil
+			return graph.Wait(s, "add"), nil
 		}},
 		{Name: "right", Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-			return graph.Wait(s, "add", "sum"), nil
+			return graph.Wait(s, "add"), nil
 		}},
 		{Name: "done", Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 			return graph.EndExecution(s), nil
@@ -84,11 +84,11 @@ func resumeExampleRunner(applied func(graph.CallInfo)) (*graph.Runner[int], erro
 			return nil, err
 		}
 	}
-	if err := graph.RegisterJSONContinuation(g, "add", func(_ context.Context, call graph.CallInfo, s, n int) (int, error) {
+	if err := graph.RegisterJSONContinuation(g, "add", func(_ context.Context, call graph.CallInfo, s, n int) (graph.Transition[int], error) {
 		if applied != nil {
 			applied(call)
 		}
-		return s + n, nil
+		return graph.To(s+n, "sum"), nil
 	}); err != nil {
 		return nil, err
 	}

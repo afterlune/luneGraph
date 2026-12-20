@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -29,8 +28,8 @@ func TestApplyTransitionActionsAndSubgraphReturn(t *testing.T) {
 	}
 	continuations := map[string]Continuation[int]{"resume": {
 		Decode: func([]byte) (any, error) { return 1, nil },
-		Apply: func(_ context.Context, _ CallInfo, state int, value any) (int, error) {
-			return state + value.(int), nil
+		Apply: func(_ context.Context, _ CallInfo, state int, value any) (Transition[int], error) {
+			return model.To(state+value.(int), "next"), nil
 		},
 	}}
 	makeRunner := func(returnTargets map[string]string) *Runner[int] {
@@ -49,8 +48,8 @@ func TestApplyTransitionActionsAndSubgraphReturn(t *testing.T) {
 	t.Run("wait", func(t *testing.T) {
 		runner := makeRunner(nil)
 		checkpoint := testCandidate(executorTestReadyCheckpoint("source", 1))
-		err := runner.applyTransition(&checkpoint, executionTestIndex(checkpoint), "i1", model.Wait(8, "resume", "next"), invocationBudget{})
-		if err != nil || checkpoint.Invocations[0].Status != InvocationWaiting || checkpoint.Invocations[0].State != 8 || checkpoint.Invocations[0].Continuation != "resume" || !reflect.DeepEqual(checkpoint.Invocations[0].Next, []string{"next"}) {
+		err := runner.applyTransition(&checkpoint, executionTestIndex(checkpoint), "i1", model.Wait(8, "resume"), invocationBudget{})
+		if err != nil || checkpoint.Invocations[0].Status != InvocationWaiting || checkpoint.Invocations[0].State != 8 || checkpoint.Invocations[0].Continuation != "resume" {
 			t.Fatalf("wait = %+v, %v", checkpoint, err)
 		}
 	})
@@ -59,7 +58,7 @@ func TestApplyTransitionActionsAndSubgraphReturn(t *testing.T) {
 		"no target":            model.ToTargets(0, nil),
 		"bad edge":             model.To(0, "missing"),
 		"duplicate target":     model.To(0, "next", "next"),
-		"unknown continuation": model.Wait(0, "missing", "next"),
+		"unknown continuation": model.Wait(0, "missing"),
 		"zero transition":      {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -315,7 +314,7 @@ func TestCallbackPanicWrappers(t *testing.T) {
 		Key: "panic",
 		Cont: Continuation[int]{
 			Decode: func([]byte) (any, error) { panic(boom) },
-			Apply:  func(context.Context, CallInfo, int, any) (int, error) { panic(boom) },
+			Apply:  func(context.Context, CallInfo, int, any) (Transition[int], error) { panic(boom) },
 		},
 	}}
 	runner.contByKey = map[string]*Continuation[int]{"panic": &runner.continuations[0].Cont}

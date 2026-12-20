@@ -67,7 +67,7 @@ func historyRunner(t testing.TB, mode string) *graph.Runner[state] {
 			return graph.Transition[state]{}, err
 		}
 		if s.Round%4 == 0 {
-			return graph.Wait(s, "advance", "fork"), nil
+			return graph.Wait(s, "advance"), nil
 		}
 		return graph.To(s, "fork"), nil
 	})
@@ -75,7 +75,7 @@ func historyRunner(t testing.TB, mode string) *graph.Runner[state] {
 	addEdge(t, g, "healthy", "join")
 	addEdge(t, g, "join", "boundary")
 	addEdge(t, g, "boundary", "fork")
-	continuation(t, g)
+	continuation(t, g, "fork")
 	return compile(t, g)
 }
 

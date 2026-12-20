@@ -16,7 +16,7 @@ func newRunner() (*graph.Runner[state], error) {
 	if err := g.AddNode(graph.NodeSpec[state]{
 		Name: "input",
 		Run: func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
-			return graph.Wait(s, "value", "finish"), nil
+			return graph.Wait(s, "value"), nil
 		},
 	}); err != nil {
 		return nil, err
@@ -34,9 +34,9 @@ func newRunner() (*graph.Runner[state], error) {
 	}
 	if err := graph.RegisterContinuation(g, "value",
 		func(payload []byte) (int, error) { return strconv.Atoi(string(payload)) },
-		func(_ context.Context, _ graph.CallInfo, s state, value int) (state, error) {
+		func(_ context.Context, _ graph.CallInfo, s state, value int) (graph.Transition[state], error) {
 			s.Value += value
-			return s, nil
+			return graph.To(s, "finish"), nil
 		},
 	); err != nil {
 		return nil, err

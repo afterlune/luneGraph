@@ -210,9 +210,13 @@ func (g *Graph[S]) flatten(prefix, returnTarget string, mounted bool, clone mode
 			return fmt.Errorf("flattened continuation name %q collides with %s", qualified, prev)
 		}
 		b.continuationNames[qualified] = fmt.Sprintf("continuation %q", key)
+		cont := g.continuations[key]
+		if needsRewrite {
+			cont.Apply = rewriteContinuation(cont.Apply, targets, continuationTargets)
+		}
 		b.continuations = append(b.continuations, model.CompiledContinuation[S]{
 			Key:  qualified,
-			Cont: g.continuations[key],
+			Cont: cont,
 		})
 	}
 
@@ -260,6 +264,16 @@ func (g *Graph[S]) flatten(prefix, returnTarget string, mounted bool, clone mode
 func rewriteNode[S any](run model.NodeFunc[S], targets, continuations map[string]string) model.NodeFunc[S] {
 	return func(ctx context.Context, call model.CallInfo, state S) (model.Transition[S], error) {
 		transition, err := run(ctx, call, state)
+		if err != nil {
+			return transition, err
+		}
+		return model.RemapTransition(transition, targets, continuations), nil
+	}
+}
+
+func rewriteContinuation[S any](apply func(context.Context, model.CallInfo, S, any) (model.Transition[S], error), targets, continuations map[string]string) func(context.Context, model.CallInfo, S, any) (model.Transition[S], error) {
+	return func(ctx context.Context, call model.CallInfo, state S, value any) (model.Transition[S], error) {
+		transition, err := apply(ctx, call, state, value)
 		if err != nil {
 			return transition, err
 		}

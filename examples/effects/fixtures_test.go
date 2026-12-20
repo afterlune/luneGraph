@@ -70,13 +70,13 @@ func callbackRunner(t *testing.T, kind string, add addEffect) *graph.Runner[stat
 	}}))
 	if kind == "continuation" {
 		check(t, g.AddNode(graph.NodeSpec[state]{Name: "wait", OnError: graph.FailExecution, Run: func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
-			return graph.Wait(s, "add", "done"), nil
+			return graph.Wait(s, "add"), nil
 		}}))
 		check(t, g.AddEdge("wait", "done"))
-		check(t, graph.RegisterContinuation(g, "add", func(p []byte) (int64, error) { return strconv.ParseInt(string(p), 10, 64) }, func(ctx context.Context, call graph.CallInfo, s state, delta int64) (state, error) {
+		check(t, graph.RegisterContinuation(g, "add", func(p []byte) (int64, error) { return strconv.ParseInt(string(p), 10, 64) }, func(ctx context.Context, call graph.CallInfo, s state, delta int64) (graph.Transition[state], error) {
 			value, err := add(ctx, call, delta)
 			s.Value = value
-			return s, err
+			return graph.To(s, "done"), err
 		}))
 	} else {
 		check(t, g.AddNode(graph.NodeSpec[state]{Name: "fork", Run: func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {

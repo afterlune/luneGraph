@@ -138,7 +138,7 @@ func storeCandidateCalls[S any](c *controller, before, next graph.Checkpoint[S])
 				break
 			}
 		}
-		if old.CallID == "" || current == nil || old.Node != current.Node || old.CallID != current.CallID || old.Status != current.Status || old.GroupID != current.GroupID || old.ChildGroupID != current.ChildGroupID || old.BranchIndex != current.BranchIndex || old.Continuation != current.Continuation || !reflect.DeepEqual(old.State, current.State) || !reflect.DeepEqual(old.Next, current.Next) {
+		if old.CallID == "" || current == nil || old.Node != current.Node || old.CallID != current.CallID || old.Status != current.Status || old.GroupID != current.GroupID || old.ChildGroupID != current.ChildGroupID || old.BranchIndex != current.BranchIndex || old.Continuation != current.Continuation || old.Attempt != current.Attempt || !old.WakeAt.Equal(current.WakeAt) || !reflect.DeepEqual(old.State, current.State) {
 			if old.CallID != "" {
 				changed[old.CallID] = true
 			}

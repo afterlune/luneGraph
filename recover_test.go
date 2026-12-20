@@ -41,7 +41,7 @@ func TestRecoverWaitingRunAndCompletedResult(t *testing.T) {
 	calls := 0
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		calls++
-		return graph.Wait(state, "number", "done"), nil
+		return graph.Wait(state, "number"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		calls++
@@ -50,8 +50,8 @@ func TestRecoverWaitingRunAndCompletedResult(t *testing.T) {
 	edge(t, g, "wait", "done")
 	if err := graph.RegisterContinuation(g, "number", func(data []byte) (int, error) {
 		return strconv.Atoi(string(data))
-	}, func(_ context.Context, _ graph.CallInfo, state, input int) (int, error) {
-		return state + input, nil
+	}, func(_ context.Context, _ graph.CallInfo, state, input int) (graph.Transition[int], error) {
+		return graph.To(state+input, "done"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

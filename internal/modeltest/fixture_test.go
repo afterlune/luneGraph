@@ -39,7 +39,7 @@ func runner(t testing.TB, m model, c *controller) *graph.Runner[state] {
 		if s.Round == rounds {
 			return graph.EndExecution(s), nil
 		}
-		return graph.Wait(s, "advance", entry), nil
+		return graph.Wait(s, "advance"), nil
 	}
 	if m.width == 0 {
 		add("work", func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
@@ -102,16 +102,16 @@ func runner(t testing.TB, m model, c *controller) *graph.Runner[state] {
 		edge("join", "boundary")
 		edge("boundary", "fork")
 	}
-	if err := graph.RegisterContinuation(g, "advance", func(b []byte) (int, error) { return strconv.Atoi(string(b)) }, func(ctx context.Context, call graph.CallInfo, s state, input int) (state, error) {
+	if err := graph.RegisterContinuation(g, "advance", func(b []byte) (int, error) { return strconv.Atoi(string(b)) }, func(ctx context.Context, call graph.CallInfo, s state, input int) (graph.Transition[state], error) {
 		if err := c.attempt(ctx, call, "apply", s); err != nil {
 			s.Values["speculative"] = 1
-			return s, err
+			return graph.To(s, entry), err
 		}
 		if input != 1 {
-			return s, fmt.Errorf("input=%d", input)
+			return graph.To(s, entry), fmt.Errorf("input=%d", input)
 		}
 		s.Inputs += input
-		return s, nil
+		return graph.To(s, entry), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

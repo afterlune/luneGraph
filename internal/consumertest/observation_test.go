@@ -36,7 +36,7 @@ func verifyObservedExample(t *testing.T, dir, binary, dbPath string) {
 			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatalf("invalid event %q: %v", line, err)
 			}
-			if event["run_id"] != "observed" || event["machine_id"] != "durable-example-v1" {
+			if event["run_id"] != "observed" || event["definition_id"] != "durable-example-v1" {
 				t.Fatalf("event identity = %+v", event)
 			}
 			if event["operation"] == "node" && event["phase"] == "finished" {

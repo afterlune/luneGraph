@@ -62,6 +62,9 @@ func (g *Graph[S]) AddNode(spec model.NodeSpec[S]) error {
 	if spec.Timeout < 0 {
 		return fmt.Errorf("node %q timeout must not be negative", spec.Name)
 	}
+	if err := validateRetryPolicy(spec.Retry); err != nil {
+		return fmt.Errorf("node %q retry: %w", spec.Name, err)
+	}
 	if g.occupied(spec.Name) {
 		return fmt.Errorf("duplicate vertex %q", spec.Name)
 	}
@@ -91,6 +94,9 @@ func (g *Graph[S]) AddJoin(spec model.JoinSpec[S]) error {
 	}
 	if spec.Quorum < 0 {
 		return fmt.Errorf("join %q quorum must not be negative", spec.Name)
+	}
+	if err := validateRetryPolicy(spec.Retry); err != nil {
+		return fmt.Errorf("join %q retry: %w", spec.Name, err)
 	}
 	if g.occupied(spec.Name) {
 		return fmt.Errorf("duplicate vertex %q", spec.Name)
@@ -153,9 +159,19 @@ func (g *Graph[S]) AddEdge(from, to string) error {
 type ContinuationSpec[S, P any] struct {
 	Key    string
 	Decode func([]byte) (P, error)
-	Apply  func(context.Context, model.CallInfo, S, P) (S, error)
+	Apply  func(context.Context, model.CallInfo, S, P) (model.Transition[S], error)
 	// Timeout bounds each Apply attempt after admission. Zero disables it.
 	Timeout time.Duration
+}
+
+func validateRetryPolicy(p model.RetryPolicy) error {
+	if p.MaxAttempts < 0 || p.Initial < 0 || p.MaxDelay < 0 || p.Multiplier < 0 {
+		return errors.New("retry policy values must not be negative")
+	}
+	if p.MaxDelay > 0 && p.Initial > p.MaxDelay {
+		return errors.New("retry initial delay must not exceed max delay")
+	}
+	return nil
 }
 
 // JSONDecode unmarshals a JSON continuation payload into type P.
@@ -187,7 +203,7 @@ func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]
 			value, err := spec.Decode(payload)
 			return continuationValue[P]{value: value}, err
 		},
-		Apply: func(ctx context.Context, call model.CallInfo, state S, value any) (S, error) {
+		Apply: func(ctx context.Context, call model.CallInfo, state S, value any) (model.Transition[S], error) {
 			return spec.Apply(ctx, call, state, value.(continuationValue[P]).value)
 		},
 		Timeout: spec.Timeout,
@@ -197,7 +213,7 @@ func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]
 
 // RegisterContinuation keeps the external payload as bytes and makes each
 // handler's decoded value statically typed.
-func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, model.CallInfo, S, P) (S, error)) error {
+func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, model.CallInfo, S, P) (model.Transition[S], error)) error {
 	return RegisterContinuationSpec(g, ContinuationSpec[S, P]{
 		Key:    key,
 		Decode: decode,
@@ -208,7 +224,7 @@ func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte)
 type continuationValue[P any] struct{ value P }
 
 // RegisterJSONContinuation registers a continuation whose payload is JSON-decoded into type P.
-func RegisterJSONContinuation[S, P any](g *Graph[S], key string, apply func(context.Context, model.CallInfo, S, P) (S, error)) error {
+func RegisterJSONContinuation[S, P any](g *Graph[S], key string, apply func(context.Context, model.CallInfo, S, P) (model.Transition[S], error)) error {
 	return RegisterContinuationSpec(g, ContinuationSpec[S, P]{
 		Key:    key,
 		Decode: JSONDecode[P],
@@ -235,9 +251,6 @@ func (g *Graph[S]) Compile(config model.Config[S]) (*executor.Runner[S], error) 
 		join := definition.Joins[i].Spec
 		if join.Quorum > 0 && join.CanMerge != nil {
 			return nil, fmt.Errorf("join %q cannot configure both quorum and can-merge", join.Name)
-		}
-		if join.CanMergeReadOnly && join.CanMerge == nil {
-			return nil, fmt.Errorf("join %q sets CanMergeReadOnly without CanMerge", join.Name)
 		}
 	}
 	definition.ID = config.DefinitionID

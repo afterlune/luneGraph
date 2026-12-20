@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
@@ -38,7 +39,8 @@ type storedInvocation struct {
 	ChildGroupID string                 `json:"child_group_id,omitempty"`
 	BranchIndex  int                    `json:"branch_index,omitempty"`
 	Continuation string                 `json:"continuation,omitempty"`
-	Next         []string               `json:"next,omitempty"`
+	Attempt      int                    `json:"attempt,omitempty"`
+	WakeAt       time.Time              `json:"wake_at,omitempty"`
 	State        []byte                 `json:"state,omitempty"`
 }
 
@@ -106,7 +108,7 @@ func (s *fileStore[S]) encodeChange(c graph.Change[S]) (hasFinal bool, final []b
 		invs = append(invs, storedInvocation{
 			ID: v.ID, CallID: v.CallID, Node: v.Node, Status: v.Status,
 			GroupID: v.GroupID, ChildGroupID: v.ChildGroupID, BranchIndex: v.BranchIndex,
-			Continuation: v.Continuation, Next: slices.Clone(v.Next), State: slices.Clone(encoded),
+			Continuation: v.Continuation, Attempt: v.Attempt, WakeAt: v.WakeAt, State: slices.Clone(encoded),
 		})
 	}
 	for _, g := range c.UpsertGroups {
@@ -266,7 +268,7 @@ func (s *fileStore[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S]
 	hasFinal, finalRaw := run.HasFinal, slices.Clone(run.Final)
 	rawInvs := make([]storedInvocation, 0, len(run.Invocations))
 	for _, v := range run.Invocations {
-		v.Next, v.State = slices.Clone(v.Next), slices.Clone(v.State)
+		v.State = slices.Clone(v.State)
 		rawInvs = append(rawInvs, v)
 	}
 	groups := make([]graph.ActivationGroup, 0, len(run.Groups))
@@ -300,7 +302,7 @@ func (s *fileStore[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S]
 			cp.Invocations[i] = graph.Invocation[S]{
 				ID: v.ID, CallID: v.CallID, Node: v.Node, Status: v.Status,
 				GroupID: v.GroupID, ChildGroupID: v.ChildGroupID, BranchIndex: v.BranchIndex,
-				Continuation: v.Continuation, Next: v.Next, State: state,
+				Continuation: v.Continuation, Attempt: v.Attempt, WakeAt: v.WakeAt, State: state,
 			}
 		}
 	}

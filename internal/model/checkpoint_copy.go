@@ -30,47 +30,8 @@ func copyInvocations[S any](dst, src []Invocation[S]) []Invocation[S] {
 		clear(dst)
 		return nil
 	}
-	old := dst
 	dst = resizeSlice(dst, len(src))
-	if len(src) > 8 {
-		return copyInvocationRuns(dst, old, src)
-	}
-	for i, invocation := range src {
-		var next []string
-		if i < len(old) {
-			next = old[i].Next
-		}
-		invocation.Next = copySlice(next, invocation.Next)
-		dst[i] = invocation
-	}
-	return dst
-}
-
-// copyInvocationRuns batches nil-route entries without allocating metadata.
-func copyInvocationRuns[S any](dst, old, src []Invocation[S]) []Invocation[S] {
-	start := 0
-	for i := range src {
-		if src[i].Next == nil {
-			// Preserve cleanup of the destination's obsolete route buffer.
-			if i < len(old) {
-				clear(old[i].Next)
-			}
-			continue
-		}
-		if start < i {
-			// Exclude i so its old route buffer survives until the copy below.
-			copy(dst[start:i], src[start:i])
-		}
-		var next []string
-		if i < len(old) {
-			next = old[i].Next
-		}
-		invocation := src[i]
-		invocation.Next = copySlice(next, invocation.Next)
-		dst[i] = invocation
-		start = i + 1
-	}
-	copy(dst[start:], src[start:])
+	copy(dst, src)
 	return dst
 }
 

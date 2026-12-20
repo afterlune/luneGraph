@@ -11,21 +11,17 @@ func TestCheckpointCopySeparatesStructure(t *testing.T) {
 	final := 9
 	original := Checkpoint[int]{
 		Final:       &final,
-		Invocations: []Invocation[int]{{ID: "i1", Next: []string{"a", "b"}}},
+		Invocations: []Invocation[int]{{ID: "i1"}},
 		Groups:      []ActivationGroup{{ID: "g1", Branches: []ActivationBranch{{InvocationID: "i2"}, {InvocationID: "i3"}}}},
 		Failure:     &Failure{InvocationID: "i5", Message: "failure"},
 	}
 
 	copied := Copy(original)
-	copied.Invocations[0].Next[0] = "changed"
 	copied.Groups[0].Branches[0].InvocationID = "changed"
 	copied.Failure.Message = "changed"
 	*copied.Final = 90
-	if original.Invocations[0].Next[0] != "a" || original.Groups[0].Branches[0].InvocationID != "i2" || original.Failure.Message != "failure" || final != 9 {
+	if original.Groups[0].Branches[0].InvocationID != "i2" || original.Failure.Message != "failure" || final != 9 {
 		t.Fatalf("Copy shared checkpoint structure: original=%+v final=%d", original, final)
-	}
-	if !reflect.DeepEqual(copied.Invocations[0].Next, []string{"changed", "b"}) {
-		t.Fatalf("copied invocation next = %v", copied.Invocations[0].Next)
 	}
 }
 
@@ -35,15 +31,14 @@ func TestCheckpointCopyIntoReusesStructure(t *testing.T) {
 		RunID: "run",
 		Final: &final,
 		Invocations: []Invocation[[]int]{
-			{ID: "i1", State: []int{1}, Next: []string{"a", "b"}},
-			{ID: "i2", State: []int{2}, Next: []string{"c"}},
+			{ID: "i1", State: []int{1}},
+			{ID: "i2", State: []int{2}},
 		},
 		Groups:  []ActivationGroup{{ID: "g1", Branches: []ActivationBranch{{InvocationID: "i1"}, {InvocationID: "i2"}}}},
 		Failure: &Failure{InvocationID: "i4", Message: "failed"},
 	}
 	destination := Copy(original)
 	invocationStorage := &destination.Invocations[0]
-	nextStorage := &destination.Invocations[0].Next[0]
 	groupStorage := &destination.Groups[0]
 	childrenStorage := &destination.Groups[0].Branches[0]
 
@@ -51,7 +46,6 @@ func TestCheckpointCopyIntoReusesStructure(t *testing.T) {
 	next.RunID = "next-run"
 	next.Revision = 2
 	next.Invocations[0].State = []int{11}
-	next.Invocations[0].Next = []string{"x", "y"}
 	next.Groups[0].Branches = []ActivationBranch{{InvocationID: "i7"}, {InvocationID: "i8"}}
 	next.Failure.Message = "next failure"
 	CopyInto(&destination, next)
@@ -59,14 +53,13 @@ func TestCheckpointCopyIntoReusesStructure(t *testing.T) {
 	if !reflect.DeepEqual(destination, Copy(next)) {
 		t.Fatalf("CopyInto result = %+v, want %+v", destination, Copy(next))
 	}
-	if &destination.Invocations[0] != invocationStorage || &destination.Invocations[0].Next[0] != nextStorage ||
+	if &destination.Invocations[0] != invocationStorage ||
 		&destination.Groups[0] != groupStorage || &destination.Groups[0].Branches[0] != childrenStorage {
 		t.Fatal("CopyInto did not reuse destination storage")
 	}
-	destination.Invocations[0].Next[0] = "changed"
 	destination.Groups[0].Branches[0].InvocationID = "changed"
 	destination.Failure.Message = "changed"
-	if original.Invocations[0].Next[0] != "a" || original.Groups[0].Branches[0].InvocationID != "i1" || original.Failure.Message != "failed" {
+	if original.Groups[0].Branches[0].InvocationID != "i1" || original.Failure.Message != "failed" {
 		t.Fatalf("CopyInto shared structure with source: %+v", original)
 	}
 	if &destination.Invocations[0].State[0] != &next.Invocations[0].State[0] {
@@ -77,23 +70,20 @@ func TestCheckpointCopyIntoReusesStructure(t *testing.T) {
 func TestCheckpointCopyIntoClearsUnusedEntries(t *testing.T) {
 	large := Checkpoint[int]{
 		Invocations: []Invocation[int]{
-			{ID: "i1", Next: []string{"a", "b"}},
-			{ID: "i2", Next: []string{"c"}},
+			{ID: "i1"},
+			{ID: "i2"},
 		},
 		Groups:  []ActivationGroup{{ID: "g1", Branches: []ActivationBranch{{InvocationID: "i1"}, {InvocationID: "i2"}}}},
 		Failure: &Failure{InvocationID: "i5", Message: "stale"},
 	}
 	destination := Copy(large)
-	small := Checkpoint[int]{Invocations: []Invocation[int]{{ID: "i1", Next: []string{"only"}}}}
+	small := Checkpoint[int]{Invocations: []Invocation[int]{{ID: "i1"}}}
 	CopyInto(&destination, small)
 	if !reflect.DeepEqual(destination, Copy(small)) {
 		t.Fatalf("CopyInto after shrink = %+v, want %+v", destination, Copy(small))
 	}
 	if got := destination.Invocations[:cap(destination.Invocations)]; !reflect.DeepEqual(got[1], Invocation[int]{}) {
 		t.Fatalf("stale invocation retained in spare capacity: %+v", got[1])
-	}
-	if got := destination.Invocations[0].Next[:cap(destination.Invocations[0].Next)]; got[1] != "" {
-		t.Fatalf("stale edge retained in spare capacity: %v", got)
 	}
 }
 
@@ -195,8 +185,8 @@ func TestTransitionsCopyTargetsAndPreserveActions(t *testing.T) {
 	if targets[0] != "next" || continued.data.Action != ActionContinue {
 		t.Fatalf("To transition = %+v, source targets=%v", continued, targets)
 	}
-	wait := Wait(2, "resume", "done")
-	if wait.data.Action != ActionWait || wait.data.Continuation != "resume" || !reflect.DeepEqual(wait.data.AllTargets(), []string{"done"}) {
+	wait := Wait(2, "resume")
+	if wait.data.Action != ActionWait || wait.data.Continuation != "resume" {
 		t.Fatalf("Wait transition = %+v", wait)
 	}
 	if EndBranch[int]().data.Action != ActionEndBranch || EndExecution(4).data.Action != ActionEndExecution || Return(5).data.Action != ActionReturn {

@@ -131,7 +131,7 @@ func TestInterruptionDoesNotChangeOtherErrorBoundaries(t *testing.T) {
 				case "deadline-cause":
 					return graph.Transition[int]{}, marker
 				case "decode":
-					return graph.Wait(s, "input", "done"), nil
+					return graph.Wait(s, "input"), nil
 				}
 				return graph.EndExecution(s), nil
 			}}); err != nil {
@@ -141,7 +141,9 @@ func TestInterruptionDoesNotChangeOtherErrorBoundaries(t *testing.T) {
 				return graph.EndExecution(s), nil
 			})
 			edge(t, g, "work", "done")
-			if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, marker }, func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) { return s + p, nil }); err != nil {
+			if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, marker }, func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
+				return graph.To(s+p, "done"), nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 			r, err := g.Compile(graph.Config[int]{DefinitionID: "boundary", Clone: func(s int) (int, error) {
@@ -199,7 +201,7 @@ func TestCloneInterruptionMarkerAtResumeAndJoin(t *testing.T) {
 			for _, name := range []string{"a", "b"} {
 				node(t, g, name, func(_ context.Context, c graph.CallInfo, s int) (graph.Transition[int], error) {
 					if kind == "resume" {
-						return graph.Wait(s, "input", "join"), nil
+						return graph.Wait(s, "input"), nil
 					}
 					if c.Node == "b" {
 						armed.Store(true)
@@ -216,9 +218,9 @@ func TestCloneInterruptionMarkerAtResumeAndJoin(t *testing.T) {
 			}
 			edge(t, g, "a", "join")
 			edge(t, g, "b", "join")
-			if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) {
+			if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
 				t.Fatal("apply ran after clone error")
-				return 0, nil
+				return graph.To(0, "done"), nil
 			}); err != nil {
 				t.Fatal(err)
 			}

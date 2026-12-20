@@ -43,7 +43,7 @@ func TestSchedulerCountersDoNotWrap(t *testing.T) {
 func TestFanoutIDReservationDoesNotWrap(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "next", "a", "b"), nil
+		return graph.Wait(state, "next"), nil
 	})
 	for _, name := range []string{"a", "b"} {
 		node(t, g, name, func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
@@ -51,7 +51,9 @@ func TestFanoutIDReservationDoesNotWrap(t *testing.T) {
 		})
 		edge(t, g, "wait", name)
 	}
-	if err := graph.RegisterContinuation(g, "next", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "next", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+		return graph.To(state, "a", "b"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)
@@ -73,14 +75,16 @@ func TestWaitCallIDReservationDoesNotWrap(t *testing.T) {
 		return graph.To(state, "wait"), nil
 	})
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "next", "done"), nil
+		return graph.Wait(state, "next"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.EndExecution(state), nil
 	})
 	edge(t, g, "seed", "wait")
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterContinuation(g, "next", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "next", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+		return graph.To(state, "a", "b"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)
@@ -125,7 +129,7 @@ func TestNodeCallIDReservationDoesNotWrap(t *testing.T) {
 func TestResumeInputsRejectExhaustedRevisionBeforeDecode(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "next", "done"), nil
+		return graph.Wait(state, "next"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.EndExecution(state), nil
@@ -135,7 +139,9 @@ func TestResumeInputsRejectExhaustedRevisionBeforeDecode(t *testing.T) {
 	if err := graph.RegisterContinuation(g, "next", func([]byte) (int, error) {
 		decoded++
 		return 0, nil
-	}, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
+	}, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+		return graph.To(state, "a", "b"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)

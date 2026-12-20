@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 )
 
 type liveGroup[S any] struct {
@@ -37,8 +38,9 @@ type live[S any] struct {
 	nodeQueue readyQueue
 	joinQueue readyQueue
 
-	readyNodes         int
-	waitingInvocations int
+	readyNodes          int
+	waitingInvocations  int
+	sleepingInvocations int
 }
 
 func newLive[S any](cp Checkpoint[S], runner *Runner[S]) *live[S] {
@@ -113,6 +115,8 @@ func initLive[S any](l *live[S], cp Checkpoint[S], runner *Runner[S]) *live[S] {
 			l.readyNodes++
 		} else if inv.Status == InvocationWaiting {
 			l.waitingInvocations++
+		} else if inv.Status == InvocationSleeping {
+			l.sleepingInvocations++
 		}
 	}
 	l.nodeQueue.orderAfter(cp.ScheduleCursor)
@@ -136,6 +140,9 @@ func b2i(b bool) int {
 
 func (l *live[S]) enqueue(ref taskRef) {
 	if ref.isJoin {
+		if g, _, ok := l.group(ref.id, ref.slot); ok {
+			g.joinEnqueued = true
+		}
 		l.joinQueue.push(ref)
 	} else {
 		l.nodeQueue.push(ref)
@@ -256,6 +263,58 @@ func (l *live[S]) hasReadyNode() bool {
 	return l.readyNodes > 0
 }
 
+func (l *live[S]) wakeDue(now time.Time) {
+	if l.sleepingInvocations > 0 {
+		for i := range l.invocations {
+			inv := &l.invocations[i]
+			if inv.Status == InvocationSleeping && !inv.WakeAt.After(now) {
+				inv.Status = InvocationReady
+				inv.WakeAt = time.Time{}
+				l.sleepingInvocations--
+				l.readyNodes++
+				l.nodeQueue.push(taskRef{id: inv.ID, slot: i, isJoin: false})
+			}
+		}
+	}
+	for i := range l.groups {
+		g := &l.groups[i]
+		if !g.group.WakeAt.IsZero() && !g.group.WakeAt.After(now) {
+			g.group.WakeAt = time.Time{}
+			if l.joinEligible(g) && !g.joinEnqueued {
+				g.joinEnqueued = true
+				l.joinQueue.push(taskRef{id: g.group.ID, slot: i, isJoin: true})
+			}
+		}
+	}
+}
+
+func (l *live[S]) nextWakeAt() *time.Time {
+	var earliest time.Time
+	consider := func(t time.Time) {
+		if t.IsZero() {
+			return
+		}
+		if earliest.IsZero() || t.Before(earliest) {
+			earliest = t
+		}
+	}
+	if l.sleepingInvocations > 0 {
+		for i := range l.invocations {
+			if l.invocations[i].Status == InvocationSleeping {
+				consider(l.invocations[i].WakeAt)
+			}
+		}
+	}
+	for i := range l.groups {
+		consider(l.groups[i].group.WakeAt)
+	}
+	if earliest.IsZero() {
+		return nil
+	}
+	u := earliest.UTC()
+	return &u
+}
+
 func (l *live[S]) pending() []PendingInvocation {
 	pending := make([]PendingInvocation, 0, l.waitingInvocations)
 	for _, inv := range l.invocations {
@@ -345,6 +404,9 @@ func (l *live[S]) deleteGroup(id string) {
 
 func (l *live[S]) joinEligible(g *liveGroup[S]) bool {
 	if g == nil {
+		return false
+	}
+	if !g.group.WakeAt.IsZero() {
 		return false
 	}
 	if g.remaining == 0 {
@@ -445,6 +507,7 @@ func (l *live[S]) clearActive() {
 	l.joinQueue.clear()
 	l.readyNodes = 0
 	l.waitingInvocations = 0
+	l.sleepingInvocations = 0
 }
 
 func (l *live[S]) install(c Change[S]) {
@@ -465,6 +528,7 @@ func (l *live[S]) install(c Change[S]) {
 		if exists {
 			l.readyNodes -= b2i(old.Status == InvocationReady)
 			l.waitingInvocations -= b2i(old.Status == InvocationWaiting)
+			l.sleepingInvocations -= b2i(old.Status == InvocationSleeping)
 			if old.GroupID != "" {
 				if g, _, gExists := l.group(old.GroupID, -1); gExists {
 					if !old.Status.Resolved() {
@@ -487,6 +551,7 @@ func (l *live[S]) install(c Change[S]) {
 			oldGroup = old.GroupID
 			l.readyNodes -= b2i(old.Status == InvocationReady)
 			l.waitingInvocations -= b2i(old.Status == InvocationWaiting)
+			l.sleepingInvocations -= b2i(old.Status == InvocationSleeping)
 			if old.GroupID != "" {
 				if g, _, gExists := l.group(old.GroupID, -1); gExists {
 					if !old.Status.Resolved() {
@@ -500,6 +565,7 @@ func (l *live[S]) install(c Change[S]) {
 		slot := l.putInvocation(v)
 		l.readyNodes += b2i(v.Status == InvocationReady)
 		l.waitingInvocations += b2i(v.Status == InvocationWaiting)
+		l.sleepingInvocations += b2i(v.Status == InvocationSleeping)
 		if v.GroupID != "" {
 			if g, _, gExists := l.group(v.GroupID, -1); gExists {
 				if !v.Status.Resolved() {
@@ -534,8 +600,10 @@ func (l *live[S]) install(c Change[S]) {
 			}
 		}
 		enqueued := false
-		if existing, _, ok := l.group(g.ID, -1); ok {
-			enqueued = existing.joinEnqueued
+		if g.WakeAt.IsZero() {
+			if existing, _, ok := l.group(g.ID, -1); ok {
+				enqueued = existing.joinEnqueued
+			}
 		}
 		l.putGroup(liveGroup[S]{group: g, remaining: rem, joinedCount: joined, joinEnqueued: enqueued})
 		l.enqueueJoinIfReady(g.ID)

@@ -13,10 +13,11 @@ const (
 	ActionReturn
 	ActionFanOut
 	ActionCompleteBranch
+	ActionSleep
 )
 
 // Transition is an explicit control decision constructed with To, ToTargets,
-// Wait, FanOut, CompleteBranch, EndBranch, EndExecution, or Return.
+// Wait, Sleep, SleepUntil, FanOut, CompleteBranch, EndBranch, EndExecution, or Return.
 // Its zero value is invalid when returned without an error.
 type Transition[S any] struct {
 	data TransitionData[S]
@@ -31,6 +32,8 @@ type TransitionData[S any] struct {
 	Targets      []string
 	Branches     []Branch[S]
 	Continuation string
+	Delay        time.Duration
+	WakeAt       time.Time
 }
 
 // AllTargets returns all targets as a slice.
@@ -89,13 +92,37 @@ func ToTargets[S any](state S, targets []string) Transition[S] {
 	}}
 }
 
-// Wait suspends this invocation for a continuation, then follows the required
-// declared target or fans out to additional targets after Apply updates state.
-func Wait[S any](state S, continuation, target string, additionalTargets ...string) Transition[S] {
-	tr := To(state, target, additionalTargets...)
-	tr.data.Action = ActionWait
-	tr.data.Continuation = continuation
-	return tr
+// Wait commits state and suspends this invocation for a registered continuation.
+// The continuation's Apply handler returns the next Transition relative to the
+// suspending node's declared outgoing edges.
+func Wait[S any](state S, continuation string) Transition[S] {
+	return Transition[S]{data: TransitionData[S]{
+		State:        state,
+		Action:       ActionWait,
+		Continuation: continuation,
+	}}
+}
+
+// Sleep commits state, waits for delay, and then invokes target.
+// A negative delay is rejected when the transition runs.
+func Sleep[S any](state S, delay time.Duration, target string) Transition[S] {
+	return Transition[S]{data: TransitionData[S]{
+		State:  state,
+		Action: ActionSleep,
+		Target: target,
+		Delay:  delay,
+	}}
+}
+
+// SleepUntil commits state, waits until wakeAt, and then invokes target.
+// A zero wakeAt is rejected when the transition runs.
+func SleepUntil[S any](state S, wakeAt time.Time, target string) Transition[S] {
+	return Transition[S]{data: TransitionData[S]{
+		State:  state,
+		Action: ActionSleep,
+		Target: target,
+		WakeAt: wakeAt,
+	}}
 }
 
 // FanOut creates an activation group with one independent child per branch.
@@ -130,13 +157,15 @@ func ReadTransition[S any](tr Transition[S]) TransitionData[S] { return tr.data 
 // RemapTransition qualifies local names without modifying the original slices.
 func RemapTransition[S any](tr Transition[S], targets, continuations map[string]string) Transition[S] {
 	d := &tr.data
-	if d.Action != ActionContinue && d.Action != ActionWait && d.Action != ActionFanOut {
+	if d.Action != ActionContinue && d.Action != ActionWait && d.Action != ActionFanOut && d.Action != ActionSleep {
 		return tr
 	}
-	if d.Target != "" {
-		d.Target = targets[d.Target]
+	if d.Action == ActionContinue || d.Action == ActionSleep {
+		if d.Target != "" {
+			d.Target = targets[d.Target]
+		}
 	}
-	if len(d.Targets) != 0 {
+	if d.Action == ActionContinue && len(d.Targets) != 0 {
 		d.Targets = append([]string(nil), d.Targets...)
 		for i, target := range d.Targets {
 			d.Targets[i] = targets[target]
@@ -163,6 +192,8 @@ func MapTransition[C, P any](tr Transition[C], mapState func(C) (P, error), mapB
 		Target:       d.Target,
 		Targets:      append([]string(nil), d.Targets...),
 		Continuation: d.Continuation,
+		Delay:        d.Delay,
+		WakeAt:       d.WakeAt,
 	}
 	if d.Action == 0 || d.Action == ActionEndBranch {
 		return Transition[P]{data: out}, nil

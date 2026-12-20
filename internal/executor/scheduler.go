@@ -111,6 +111,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 		if err := ctx.Err(); err != nil {
 			return finish(StatusCancelled, err)
 		}
+		l.wakeDue(time.Now().UTC())
 		var immediateResult workResult[S]
 		immediate := false
 		blocked := false
@@ -253,6 +254,22 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 			}
 			if l.header.Completed {
 				return finish(statusOf(l.header, l.readyNodes, false), nil)
+			}
+			if nextWake := l.nextWakeAt(); nextWake != nil {
+				if opts.WaitForTimers {
+					wait := time.Until(*nextWake)
+					if wait > 0 {
+						timer := time.NewTimer(wait)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							return finish(StatusCancelled, ctx.Err())
+						case <-timer.C:
+						}
+					}
+					continue
+				}
+				return finish(StatusWaiting, nil)
 			}
 			if !l.hasReadyNode() && len(l.groups) > 0 && l.waitingInvocations == 0 {
 				return finish(StatusFailed, invalidCheckpoint("unresolved execution has no runnable work"))

@@ -43,7 +43,7 @@ func TestJSONCheckpointRoundTripPreservesRecoveryFields(t *testing.T) {
 		HadLocalFailures: true,
 		Final:            &final,
 		Invocations: []graph.Invocation[codecState]{
-			{ID: "i1", CallID: "node-call-17", Node: "work", State: codecState{Value: "<active> 雪", Values: map[string]int{"z": 1, "a": 2}}, Status: graph.InvocationWaiting, Continuation: "approval", Next: []string{"next"}},
+			{ID: "i1", CallID: "node-call-17", Node: "work", State: codecState{Value: "<active> 雪", Values: map[string]int{"z": 1, "a": 2}}, Status: graph.InvocationWaiting, Continuation: "approval"},
 		},
 		Groups:  []graph.ActivationGroup{{ID: "g1", CallID: "join-call-4", Source: "split", JoinNode: "join", Branches: []graph.ActivationBranch{{InvocationID: "i1"}}}},
 		Failure: &graph.Failure{InvocationID: "i1", Node: "work", Message: "failed", PanicStack: "stack"},
@@ -77,7 +77,7 @@ func TestJSONAppendMatchesMarshalAndKeepsPrefix(t *testing.T) {
 		DefinitionID:  "machine-v1",
 		Revision:      2,
 		Invocations: []graph.Invocation[codecState]{
-			{ID: "i1", State: codecState{Value: "</script> 雪", Values: map[string]int{"z": 1, "a": 2}}, Next: []string{"a", "b"}},
+			{ID: "i1", State: codecState{Value: "</script> 雪", Values: map[string]int{"z": 1, "a": 2}}},
 		},
 	}
 	legacy, err := json.Marshal(want)
@@ -97,24 +97,24 @@ func TestJSONAppendMatchesMarshalAndKeepsPrefix(t *testing.T) {
 	}
 }
 
-func TestFormat8DefinitionIDJSONCompatibility(t *testing.T) {
-	// Reference JSON for a waiting checkpoint written before the Go field rename.
-	const legacy = `{"FormatVersion":8,"RunID":"rename-legacy","MachineID":"durable-example-v1","Revision":2,"Steps":1,"NextID":4,"ScheduleCursor":1,"Completed":false,"Final":null,"Invocations":[{"ID":"i1","CallID":"c3","Node":"input","State":{"Value":0},"Status":"waiting","GroupID":"","ChildGroupID":"","BranchIndex":0,"Continuation":"value","Next":["finish"]}],"Groups":null,"HadLocalFailures":false,"Failure":null}`
+func TestFormat10DefinitionIDJSON(t *testing.T) {
+	// Reference JSON for a Format 10 waiting checkpoint using DefinitionID.
+	const expected = `{"FormatVersion":10,"RunID":"format-10","DefinitionID":"durable-example-v1","Revision":2,"Steps":1,"NextID":4,"ScheduleCursor":1,"Completed":false,"Final":null,"Invocations":[{"ID":"i1","CallID":"c3","Node":"input","State":{"Value":0},"Status":"waiting","GroupID":"","ChildGroupID":"","BranchIndex":0,"Continuation":"value","WakeAt":"0001-01-01T00:00:00Z"}],"Groups":null,"HadLocalFailures":false,"Failure":null}`
 	type state struct{ Value int }
 	codec := checkpoint.JSON[graph.Checkpoint[state]]{}
-	cp, err := codec.Unmarshal([]byte(legacy))
+	cp, err := codec.Unmarshal([]byte(expected))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cp.DefinitionID != "durable-example-v1" {
-		t.Fatalf("DefinitionID = %q", cp.DefinitionID)
+	if cp.DefinitionID != "durable-example-v1" || cp.FormatVersion != graph.CheckpointFormatVersion {
+		t.Fatalf("DefinitionID = %q FormatVersion = %d", cp.DefinitionID, cp.FormatVersion)
 	}
 	data, err := codec.Append(nil, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(bytes.TrimSpace(data), []byte(legacy)) {
-		t.Fatalf("checkpoint JSON changed: %s", data)
+	if !bytes.Equal(bytes.TrimSpace(data), []byte(expected)) {
+		t.Fatalf("checkpoint JSON changed:\ngot:  %s\nwant: %s", data, expected)
 	}
 }
 

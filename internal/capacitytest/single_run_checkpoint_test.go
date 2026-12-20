@@ -35,7 +35,7 @@ func singleRunCheckpoint(t testing.TB, waiters int, clones ...graph.Clone[state]
 	})
 	for _, name := range waiterNames {
 		addNode(t, g, name, func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
-			return graph.Wait(s, "advance", "done"), nil
+			return graph.Wait(s, "advance"), nil
 		})
 		addEdge(t, g, "root", name)
 		addEdge(t, g, name, "done")
@@ -50,7 +50,7 @@ func singleRunCheckpoint(t testing.TB, waiters int, clones ...graph.Clone[state]
 	})
 	addEdge(t, g, "root", singleRunTickNode)
 	addEdge(t, g, singleRunTickNode, singleRunTickNode)
-	continuation(t, g)
+	continuation(t, g, "done")
 	copyState := graph.Clone[state](clone)
 	if len(clones) > 0 && clones[0] != nil {
 		copyState = clones[0]
@@ -106,7 +106,7 @@ func assertSingleRunCheckpoint(t testing.TB, cp graph.Checkpoint[state], waiters
 			parents++
 		}
 		if inv.Status == graph.InvocationWaiting {
-			if !strings.HasPrefix(inv.Node, "wait-") || inv.CallID == "" || inv.GroupID != group.ID || inv.Continuation != "advance" || len(inv.Next) != 1 || inv.Next[0] != "done" || inv.State.Owner != "single-run" {
+			if !strings.HasPrefix(inv.Node, "wait-") || inv.CallID == "" || inv.GroupID != group.ID || inv.Continuation != "advance" || inv.State.Owner != "single-run" {
 				t.Fatalf("invalid waiting invocation: %+v", inv)
 			}
 			waiting++

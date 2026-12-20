@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/afterlune/luneGraph/internal/model"
 )
@@ -45,22 +46,30 @@ func (r *Runner[S]) applyTransition(pos *candidatePosition[S], index *invocation
 			}
 			return &TransitionError{InvocationID: id, Node: source, Cause: err}
 		}
-		var next []string
-		if len(tr.Targets) == 0 {
-			if err := r.checkWaitTarget(nil, inv, tr.Target, invocationJoin(pos, inv)); err != nil {
-				return &TransitionError{InvocationID: id, Node: source, Cause: err}
-			}
-			next = []string{tr.Target}
-		} else {
-			if err := r.checkTargets(source, tr.Targets); err != nil {
-				return &TransitionError{InvocationID: id, Node: source, Cause: err}
-			}
-			if err := r.checkJoinTargets(pos.Groups, inv, tr.Targets); err != nil {
-				return &TransitionError{InvocationID: id, Node: source, Cause: err}
-			}
-			next = append([]string(nil), tr.Targets...)
+		setWaiting(inv, tr.State, model.AllocID(&pos.NextID, "c"), tr.Continuation)
+		return nil
+	case ActionSleep:
+		wakeAt, err := resolveWakeAt(tr.Delay, tr.WakeAt, time.Now().UTC())
+		if err != nil {
+			return &TransitionError{InvocationID: id, Node: source, Cause: err}
 		}
-		setWaiting(inv, tr.State, model.AllocID(&pos.NextID, "c"), tr.Continuation, next)
+		edge, err := r.resolveEdge(nil, source, tr.Target)
+		if err != nil {
+			return &TransitionError{InvocationID: id, Node: source, Cause: err}
+		}
+		if edge.Node == nil {
+			return &TransitionError{InvocationID: id, Node: source, Cause: fmt.Errorf("sleep target %q must be a node", tr.Target)}
+		}
+		if pos.NextID == math.MaxUint64 {
+			return fmt.Errorf("allocate sleep call ID: %w", ErrExecutionLimit)
+		}
+		inv.State = tr.State
+		inv.Status = InvocationSleeping
+		inv.CallID = model.AllocID(&pos.NextID, "c")
+		inv.Node = tr.Target
+		inv.Continuation = ""
+		inv.WakeAt = wakeAt
+		inv.Attempt = 0
 		return nil
 	case ActionFanOut:
 		if err := r.fanOut(pos, index, inv, source, tr.State, tr.Branches, budget); err != nil {
@@ -82,14 +91,16 @@ func (r *Runner[S]) applyTransition(pos *candidatePosition[S], index *invocation
 		inv.Status = InvocationJoined
 		inv.CallID = ""
 		inv.Node = activation.JoinNode
-		inv.Next = nil
 		inv.Continuation = ""
+		inv.WakeAt = time.Time{}
+		inv.Attempt = 0
 		return nil
 	case ActionEndBranch:
 		inv.Status = InvocationEnded
 		inv.CallID = ""
-		inv.Next = nil
 		inv.Continuation = ""
+		inv.WakeAt = time.Time{}
+		inv.Attempt = 0
 		return nil
 	case ActionEndExecution:
 		state := tr.State
@@ -109,8 +120,9 @@ func (r *Runner[S]) applyTransition(pos *candidatePosition[S], index *invocation
 			inv.State = tr.State
 			inv.Status = InvocationEnded
 			inv.CallID = ""
-			inv.Next = nil
 			inv.Continuation = ""
+			inv.WakeAt = time.Time{}
+			inv.Attempt = 0
 			return nil
 		}
 		return r.applyEdgeTransition(pos, inv, tr.State, n.ReturnEdge)
@@ -128,7 +140,8 @@ func (r *Runner[S]) applyEdgeTransition(pos *candidatePosition[S], inv *Invocati
 	}
 	inv.State = state
 	inv.Continuation = ""
-	inv.Next = nil
+	inv.WakeAt = time.Time{}
+	inv.Attempt = 0
 	if err := r.setTargetEdge(pos, inv, edge); err != nil {
 		if _, ok := errors.AsType[*stateCopyError](err); ok || errors.Is(err, ErrExecutionLimit) || errors.Is(err, errInvocationBudget) {
 			return err
@@ -151,20 +164,23 @@ func (r *Runner[S]) validateWait(continuation string, nextID uint64) error {
 	return nil
 }
 
-func (r *Runner[S]) checkWaitTarget(node *CompiledNode[S], inv *Invocation[S], target, expectedJoin string) error {
-	edge, err := r.resolveEdge(node, inv.Node, target)
-	if err != nil {
-		return err
+func resolveWakeAt(delay time.Duration, wakeAt, now time.Time) (time.Time, error) {
+	if !wakeAt.IsZero() {
+		return wakeAt.UTC(), nil
 	}
-	return checkJoinDestination(inv.ID, edge, expectedJoin)
+	if delay < 0 {
+		return time.Time{}, errors.New("sleep delay must not be negative")
+	}
+	return now.Add(delay).UTC(), nil
 }
 
-func setWaiting[S any](inv *Invocation[S], state S, callID, continuation string, next []string) {
+func setWaiting[S any](inv *Invocation[S], state S, callID, continuation string) {
 	inv.State = state
 	inv.Status = InvocationWaiting
 	inv.CallID = callID
 	inv.Continuation = continuation
-	inv.Next = next
+	inv.WakeAt = time.Time{}
+	inv.Attempt = 0
 }
 
 func invocationJoin[S any](pos *candidatePosition[S], inv *Invocation[S]) string {
@@ -222,7 +238,8 @@ func (r *Runner[S]) route(pos *candidatePosition[S], index *invocationIndex, id,
 	if len(targets) == 1 {
 		inv.State = state
 		inv.Continuation = ""
-		inv.Next = nil
+		inv.WakeAt = time.Time{}
+		inv.Attempt = 0
 
 		return r.setTarget(pos, inv, targets[0])
 	}
@@ -276,7 +293,8 @@ func (r *Runner[S]) route(pos *candidatePosition[S], index *invocationIndex, id,
 	inv.CallID = ""
 	inv.ChildGroupID = groupID
 	inv.Continuation = ""
-	inv.Next = nil
+	inv.WakeAt = time.Time{}
+	inv.Attempt = 0
 	pos.Groups = append(pos.Groups, group)
 	for branchIndex, target := range targets {
 		childState, err := r.cloneState(state, id)
@@ -342,7 +360,8 @@ func (r *Runner[S]) fanOut(pos *candidatePosition[S], index *invocationIndex, pa
 		parent.CallID = ""
 		parent.ChildGroupID = ""
 		parent.Continuation = ""
-		parent.Next = nil
+		parent.WakeAt = time.Time{}
+		parent.Attempt = 0
 		return nil
 	}
 	reserveInvocationIndex(index, pos, len(branches))
@@ -365,7 +384,8 @@ func (r *Runner[S]) fanOut(pos *candidatePosition[S], index *invocationIndex, pa
 	parent.CallID = ""
 	parent.ChildGroupID = groupID
 	parent.Continuation = ""
-	parent.Next = nil
+	parent.WakeAt = time.Time{}
+	parent.Attempt = 0
 	for branchIndex, branch := range branches {
 		state, err := r.cloneState(branch.State, parent.ID)
 		if err != nil {

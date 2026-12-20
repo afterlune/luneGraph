@@ -65,7 +65,7 @@ func entryTimeoutGraph(t *testing.T, mode string) *graph.Graph[int] {
 		case "dynamic":
 			return graph.FanOut(s, graph.Branch[int]{Target: "a", State: s}), nil
 		case "wait":
-			return graph.Wait(s, "input", "next"), nil
+			return graph.Wait(s, "input"), nil
 		case "loop":
 			if s == 0 {
 				return graph.To(1, "entry"), nil
@@ -126,7 +126,9 @@ func entryTimeoutGraph(t *testing.T, mode string) *graph.Graph[int] {
 		edge(t, g, "child", "next")
 	case "wait":
 		edge(t, g, "entry", "next")
-		if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) { return s + p, nil }); err != nil {
+		if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
+			return graph.To(s+p, "next"), nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

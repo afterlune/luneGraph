@@ -390,7 +390,9 @@ func TestAddTeamDefinitionRejectsDuplicateRegistrations(t *testing.T) {
 	}
 	t.Run("continuation", func(t *testing.T) {
 		g := graph.New[teamState]("lead")
-		if err := graph.RegisterJSONContinuation(g, "approval", func(context.Context, graph.CallInfo, teamState, bool) (teamState, error) { return teamState{}, nil }); err != nil {
+		if err := graph.RegisterJSONContinuation(g, "approval", func(context.Context, graph.CallInfo, teamState, bool) (graph.Transition[teamState], error) {
+			return graph.Transition[teamState]{}, nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := addTeamDefinition(g, offlineModelRegistry()); err == nil {

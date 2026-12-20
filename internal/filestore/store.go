@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
@@ -45,7 +46,8 @@ type persistedInvocation struct {
 	ChildGroupID string                 `json:"child_group_id,omitempty"`
 	BranchIndex  int                    `json:"branch_index,omitempty"`
 	Continuation string                 `json:"continuation,omitempty"`
-	Next         []string               `json:"next,omitempty"`
+	Attempt      int                    `json:"attempt,omitempty"`
+	WakeAt       time.Time              `json:"wake_at,omitempty"`
 	State        []byte                 `json:"state,omitempty"`
 }
 
@@ -211,7 +213,8 @@ func (s *Store[S]) encodeChange(c graph.Change[S]) (hasFinal bool, final []byte,
 				ChildGroupID: v.ChildGroupID,
 				BranchIndex:  v.BranchIndex,
 				Continuation: v.Continuation,
-				Next:         slices.Clone(v.Next),
+				Attempt:      v.Attempt,
+				WakeAt:       v.WakeAt,
 				State:        encoded,
 			}
 		}
@@ -404,7 +407,6 @@ func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], er
 	finalRaw := slices.Clone(run.Final)
 	rawInvs := make([]persistedInvocation, 0, len(run.Invocations))
 	for _, v := range run.Invocations {
-		v.Next = slices.Clone(v.Next)
 		v.State = slices.Clone(v.State)
 		rawInvs = append(rawInvs, v)
 	}
@@ -454,7 +456,8 @@ func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], er
 				ChildGroupID: v.ChildGroupID,
 				BranchIndex:  v.BranchIndex,
 				Continuation: v.Continuation,
-				Next:         v.Next,
+				Attempt:      v.Attempt,
+				WakeAt:       v.WakeAt,
 				State:        state,
 			}
 		}

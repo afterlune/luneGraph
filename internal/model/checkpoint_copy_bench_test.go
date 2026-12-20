@@ -27,7 +27,6 @@ func benchmarkCopyInto[S any](b *testing.B, size int, routing string, state S) {
 	for i := range size {
 		inv := Invocation[S]{ID: "i" + strconv.Itoa(i+1), CallID: "c" + strconv.Itoa(i+1), Node: "node", State: state, Status: InvocationReady, BranchIndex: i}
 		if routing == "waiting" || routing == "mixed" && i%2 == 0 {
-			inv.Next = []string{"a", "b"}
 			inv.Status = InvocationWaiting
 			inv.Continuation = "advance"
 		}

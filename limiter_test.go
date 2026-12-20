@@ -59,13 +59,16 @@ func limiterGraph(t *testing.T, role string, callback func(context.Context, grap
 		}
 	case "apply":
 		add("entry", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-			return graph.Wait(s, "input", "end"), nil
+			return graph.Wait(s, "input"), nil
 		})
 		add("end", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 			return graph.EndExecution(s), nil
 		})
 		link("entry", "end")
-		if err := graph.RegisterJSONContinuation(g, "input", func(ctx context.Context, call graph.CallInfo, s, p int) (int, error) { return callback(ctx, call, s+p) }); err != nil {
+		if err := graph.RegisterJSONContinuation(g, "input", func(ctx context.Context, call graph.CallInfo, s, p int) (graph.Transition[int], error) {
+			next, err := callback(ctx, call, s+p)
+			return graph.To(next, "end"), err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	default:

@@ -241,17 +241,17 @@ func TestCanMergeReceivesIsolatedStateCopies(t *testing.T) {
 				badPredicateInput.Store(true)
 			}
 			ready := branches[0].OK() && branches[0].State.Values[0] == 10
-			parent.Values[0] = 900
-			branches[0].State.Values[0] = 901
-			branches[1].State.Values[0] = 902
 			return ready
 		},
 		OnError: graph.FailExecution,
 		Merge: func(_ context.Context, _ graph.CallInfo, parent speculativeState, branches []graph.BranchResult[speculativeState]) (speculativeState, error) {
 			if parent.Values[0] != 9 || len(branches[0].State.Values) != 1 || branches[0].State.Values[0] != 10 {
-				return speculativeState{}, errors.New("CanMerge mutations leaked into Merge")
+				return speculativeState{}, errors.New("Merge received unexpected state")
 			}
-			return speculativeState{Values: []int{parent.Values[0] + branches[0].State.Values[0]}}, nil
+			// Mutating Merge's cloned inputs must not corrupt anything.
+			parent.Values[0] = 900
+			branches[0].State.Values[0] = 901
+			return speculativeState{Values: []int{19}}, nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -307,10 +307,10 @@ func TestCanMergePanicUsesJoinFailurePolicy(t *testing.T) {
 
 func TestCanMergeCloneErrorDoesNotCommitTerminalFailure(t *testing.T) {
 	g := graph.New[speculativeState]("dispatch")
-	cloneFailure := errors.New("predicate state clone failed")
-	var markerClones atomic.Int32
+	cloneFailure := errors.New("merge parent state clone failed")
+	var parentClones atomic.Int32
 	clone := func(state speculativeState) (speculativeState, error) {
-		if len(state.Values) == 1 && state.Values[0] == 123 && markerClones.Add(1) == 3 {
+		if len(state.Values) == 1 && state.Values[0] == 9 && parentClones.Add(1) == 3 {
 			return speculativeState{}, cloneFailure
 		}
 		return cloneSpeculativeState(state)
@@ -518,26 +518,7 @@ func TestSpeculativeJoinPersistenceAndRecovery(t *testing.T) {
 	}
 }
 
-func TestCanMergeReadOnlySkipsPredicateClonesAndValidatesCompile(t *testing.T) {
-	// Compile rejects CanMergeReadOnly without CanMerge.
-	gBad := graph.New[int]("dispatch")
-	node(t, gBad, "dispatch", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.FanOut(s), nil
-	})
-	if err := gBad.AddJoin(graph.JoinSpec[int]{
-		Name:             "j",
-		FanOutSource:     "dispatch",
-		CanMergeReadOnly: true,
-		Merge: func(_ context.Context, _ graph.CallInfo, p int, _ []graph.BranchResult[int]) (int, error) {
-			return p, nil
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gBad.Compile(graph.Config[int]{DefinitionID: "bad-ro", Clone: graph.ValueClone[int]}); err == nil {
-		t.Fatal("Compile accepted CanMergeReadOnly without CanMerge")
-	}
-
+func TestCanMergeSkipsPredicateClones(t *testing.T) {
 	var clonesBeforeMerge atomic.Int32
 	var mergeEntered atomic.Bool
 	var predicateCalls atomic.Int32
@@ -556,9 +537,8 @@ func TestCanMergeReadOnlySkipsPredicateClonesAndValidatesCompile(t *testing.T) {
 		return graph.Transition[speculativeState]{}, ctx.Err()
 	})
 	if err := g.AddJoin(graph.JoinSpec[speculativeState]{
-		Name:             "joined",
-		FanOutSource:     "dispatch",
-		CanMergeReadOnly: true,
+		Name:         "joined",
+		FanOutSource: "dispatch",
 		CanMerge: func(_ speculativeState, branches []graph.BranchResult[speculativeState]) bool {
 			// Record baseline right before CanMerge runs; no Clone happens for CanMerge itself.
 			clonesBeforeMerge.Store(0)

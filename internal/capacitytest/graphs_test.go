@@ -86,13 +86,13 @@ func fanoutRunner(t testing.TB, width, rounds, waitEvery int) *graph.Runner[stat
 			return graph.EndExecution(s), nil
 		}
 		if waitEvery > 0 && s.Round%waitEvery == 0 {
-			return graph.Wait(s, "advance", "fork"), nil
+			return graph.Wait(s, "advance"), nil
 		}
 		return graph.To(s, "fork"), nil
 	})
 	addEdge(t, g, "join", "boundary")
 	addEdge(t, g, "boundary", "fork")
-	continuation(t, g)
+	continuation(t, g, "fork")
 	return compile(t, g)
 }
 
@@ -105,9 +105,9 @@ func waitingRunner(t testing.TB) *graph.Runner[state] {
 		s.Round++
 		s.Total++
 		s.Values["sum"]++
-		return graph.Wait(s, "advance", "work"), nil
+		return graph.Wait(s, "advance"), nil
 	})
 	addEdge(t, g, "work", "work")
-	continuation(t, g)
+	continuation(t, g, "work")
 	return compile(t, g)
 }

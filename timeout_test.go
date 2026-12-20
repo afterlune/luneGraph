@@ -332,7 +332,9 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 		t.Fatal("accepted nil graph")
 	}
 	gBad := graph.New[int]("wait")
-	noopApply := func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) { return s + p, nil }
+	noopApply := func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
+		return graph.To(s+p, "done"), nil
+	}
 	if err := graph.RegisterContinuationSpec(gBad, graph.ContinuationSpec[int, int]{Key: "bad", Decode: graph.JSONDecode[int], Apply: noopApply, Timeout: -time.Millisecond}); err == nil {
 		t.Fatal("accepted negative timeout")
 	}
@@ -350,7 +352,7 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 		t.Run("scope="+map[graph.FailureScope]string{graph.FailExecution: "execution", graph.FailInvocation: "invocation"}[scope], func(t *testing.T) {
 			g := graph.New[int]("wait")
 			if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", OnError: scope, Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-				return graph.Wait(s, "slow", "done"), nil
+				return graph.Wait(s, "slow"), nil
 			}}); err != nil {
 				t.Fatal(err)
 			}
@@ -364,7 +366,7 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 				Key:     "slow",
 				Decode:  graph.JSONDecode[int],
 				Timeout: 20 * time.Millisecond,
-				Apply: func(ctx context.Context, call graph.CallInfo, s, p int) (int, error) {
+				Apply: func(ctx context.Context, call graph.CallInfo, s, p int) (graph.Transition[int], error) {
 					attempts++
 					if seenCallID == "" {
 						seenCallID = call.CallID
@@ -374,12 +376,12 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 					if attempts == 1 {
 						// Ignore ctx cancellation and return nil after deadline: runtime must still report DeadlineExceeded.
 						time.Sleep(40 * time.Millisecond)
-						return s + p, nil
+						return graph.To(s+p, "done"), nil
 					}
 					if ctx.Err() != nil {
-						return 0, ctx.Err()
+						return graph.To(0, "done"), ctx.Err()
 					}
-					return s + p, nil
+					return graph.To(s+p, "done"), nil
 				},
 			}); err != nil {
 				t.Fatal(err)
@@ -407,7 +409,7 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 	// Verify outer context cancellation still reports StatusCancelled.
 	g := graph.New[int]("wait")
 	if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", OnError: graph.FailExecution, Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.Wait(s, "slow", "done"), nil
+		return graph.Wait(s, "slow"), nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -419,9 +421,9 @@ func TestContinuationSpecValidationAndTimeout(t *testing.T) {
 		Key:     "slow",
 		Decode:  graph.JSONDecode[int],
 		Timeout: time.Second,
-		Apply: func(ctx context.Context, _ graph.CallInfo, s, p int) (int, error) {
+		Apply: func(ctx context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
 			<-ctx.Done()
-			return 0, ctx.Err()
+			return graph.To(0, "done"), ctx.Err()
 		},
 	}); err != nil {
 		t.Fatal(err)

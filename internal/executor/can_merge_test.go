@@ -82,10 +82,23 @@ func TestPrepareCanMergeTaskDefersAndHandlesFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("zero_copy_when_false", func(t *testing.T) {
+		clones := 0
+		clone := func(value int) (int, error) {
+			clones++
+			return value, nil
+		}
+		runner, live := canMergeFixture(func(int, []BranchResult[int]) bool { return false }, clone, false)
+		task, err := runner.prepareTask(context.Background(), live, taskRef{id: "g7", isJoin: true}, nil)
+		if err != nil || task.ready || clones != 0 {
+			t.Fatalf("zero-copy false task = %+v, clones=%d, err=%v", task, clones, err)
+		}
+	})
+
 	t.Run("clone error", func(t *testing.T) {
 		boom := errors.New("clone branch state")
 		clone := func(value int) (int, error) {
-			if value == 30 {
+			if value == 20 {
 				return 0, boom
 			}
 			return value, nil

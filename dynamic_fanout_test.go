@@ -111,7 +111,7 @@ func teamRunner(t *testing.T) *graph.Runner[teamState] {
 		t.Fatal(err)
 	}
 	node(t, g, "approval", func(_ context.Context, _ graph.CallInfo, s teamState) (graph.Transition[teamState], error) {
-		return graph.Wait(s, "approval-input", "finish"), nil
+		return graph.Wait(s, "approval-input"), nil
 	})
 	node(t, g, "finish", func(_ context.Context, _ graph.CallInfo, s teamState) (graph.Transition[teamState], error) {
 		return graph.EndExecution(s), nil
@@ -123,9 +123,9 @@ func teamRunner(t *testing.T) *graph.Runner[teamState] {
 	} {
 		edge(t, g, edgePair[0], edgePair[1])
 	}
-	if err := graph.RegisterJSONContinuation(g, "approval-input", func(_ context.Context, _ graph.CallInfo, s teamState, approved bool) (teamState, error) {
+	if err := graph.RegisterJSONContinuation(g, "approval-input", func(_ context.Context, _ graph.CallInfo, s teamState, approved bool) (graph.Transition[teamState], error) {
 		s.Approved = approved
-		return s, nil
+		return graph.To(s, "finish"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -905,13 +905,13 @@ func TestUnjoinedFanOutZeroBranchNestedIDExhaustionAndJoinContrast(t *testing.T)
 				return graph.FanOut(state + 1), nil
 			})
 			node(t, g, "sibling-wait", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-				return graph.Wait(state, "go", "sibling-done"), nil
+				return graph.Wait(state, "go"), nil
 			})
 			node(t, g, "sibling-done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 				return graph.CompleteBranch(state + 1), nil
 			})
-			if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s int, add int) (int, error) {
-				return s + add, nil
+			if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s int, add int) (graph.Transition[int], error) {
+				return graph.To(s+add, "sibling-done"), nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -1037,14 +1037,14 @@ func TestUnjoinedFanOutSingleAndRepeatedTargetsRecoverResumeForkAndRejectComplet
 						return graph.FanOut(parent, branches...), nil
 					})
 					node(t, g, "worker", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-						return graph.Wait(state, "go", "finish"), nil
+						return graph.Wait(state, "go"), nil
 					})
 					node(t, g, "finish", func(_ context.Context, _ graph.CallInfo, _ int) (graph.Transition[int], error) {
 						finished.Add(1)
 						return graph.EndBranch[int](), nil
 					})
-					if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s int, add int) (int, error) {
-						return s + add, nil
+					if err := graph.RegisterJSONContinuation(g, "go", func(_ context.Context, _ graph.CallInfo, s int, add int) (graph.Transition[int], error) {
+						return graph.To(s+add, "finish"), nil
 					}); err != nil {
 						t.Fatal(err)
 					}

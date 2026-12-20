@@ -30,6 +30,7 @@ type (
 	PanicError                  = model.PanicError
 	PendingInvocation           = model.PendingInvocation
 	Result[S any]               = model.Result[S]
+	RetryPolicy                 = model.RetryPolicy
 	ResumeInput                 = model.ResumeInput
 	Status                      = model.Status
 	Store[S any]                = model.Store[S]
@@ -45,17 +46,19 @@ const (
 	ActionEndBranch      = model.ActionEndBranch
 	ActionEndExecution   = model.ActionEndExecution
 	ActionReturn         = model.ActionReturn
+	ActionSleep          = model.ActionSleep
 
 	FailInvocation = model.FailInvocation
 	FailGroup      = model.FailGroup
 	FailExecution  = model.FailExecution
 
-	InvocationReady   = model.InvocationReady
-	InvocationWaiting = model.InvocationWaiting
-	InvocationGroup   = model.InvocationGroup
-	InvocationJoined  = model.InvocationJoined
-	InvocationEnded   = model.InvocationEnded
-	InvocationFailed  = model.InvocationFailed
+	InvocationReady    = model.InvocationReady
+	InvocationWaiting  = model.InvocationWaiting
+	InvocationGroup    = model.InvocationGroup
+	InvocationSleeping = model.InvocationSleeping
+	InvocationJoined   = model.InvocationJoined
+	InvocationEnded    = model.InvocationEnded
+	InvocationFailed   = model.InvocationFailed
 
 	StatusCompleted             = model.StatusCompleted
 	StatusCompletedWithFailures = model.StatusCompletedWithFailures

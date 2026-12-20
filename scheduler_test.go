@@ -168,10 +168,10 @@ func TestResumeBatchCommitsExecutionFailureAfterInputPrefix(t *testing.T) {
 		return graph.To(v, "a", "b"), nil
 	})
 	node(t, g, "a", func(_ context.Context, _ graph.CallInfo, _ int) (graph.Transition[int], error) {
-		return graph.Wait(1, "input", "join"), nil
+		return graph.Wait(1, "input"), nil
 	})
 	if err := g.AddNode(graph.NodeSpec[int]{Name: "b", OnError: graph.FailExecution, Run: func(_ context.Context, _ graph.CallInfo, _ int) (graph.Transition[int], error) {
-		return graph.Wait(2, "input", "join"), nil
+		return graph.Wait(2, "input"), nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,12 @@ func TestResumeBatchCommitsExecutionFailureAfterInputPrefix(t *testing.T) {
 	applyCalls := 0
 	if err := graph.RegisterContinuation(g, "input", func(payload []byte) (int, error) {
 		return strconv.Atoi(string(payload))
-	}, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) {
+	}, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
 		applyCalls++
 		if state == 2 {
-			return 0, boom
+			return graph.To(0, "join"), boom
 		}
-		return state + value, nil
+		return graph.To(state+value, "join"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

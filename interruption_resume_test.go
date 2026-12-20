@@ -22,7 +22,7 @@ func TestContinuationInterruptionPreservesCommittedPrefix(t *testing.T) {
 			})
 			for _, name := range []string{"a", "b", "c"} {
 				if err := g.AddNode(graph.NodeSpec[int]{Name: name, OnError: scope, Run: func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-					return graph.Wait(s, "input", "done"), nil
+					return graph.Wait(s, "input"), nil
 				}}); err != nil {
 					t.Fatal(err)
 				}
@@ -31,13 +31,13 @@ func TestContinuationInterruptionPreservesCommittedPrefix(t *testing.T) {
 			}
 			var calls []graph.CallInfo
 			interrupted := false
-			if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, c graph.CallInfo, s, p int) (int, error) {
+			if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, c graph.CallInfo, s, p int) (graph.Transition[int], error) {
 				calls = append(calls, c)
 				if c.Node == "b" && !interrupted {
 					interrupted = true
-					return 99, graph.Interrupt(nil)
+					return graph.To(99, "done"), graph.Interrupt(nil)
 				}
-				return s + p, nil
+				return graph.To(s+p, "done"), nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestJoinInterruptionRollsBackCandidate(t *testing.T) {
 					for _, name := range targets {
 						node(t, g, name, func(_ context.Context, c graph.CallInfo, s int) (graph.Transition[int], error) {
 							if fromInput {
-								return graph.Wait(s, "input", joinName), nil
+								return graph.Wait(s, "input"), nil
 							}
 							triggerCalls = append(triggerCalls, c)
 							return graph.To(s+2, joinName), nil
@@ -125,9 +125,9 @@ func TestJoinInterruptionRollsBackCandidate(t *testing.T) {
 							edge(t, g, "b", name)
 						}
 					}
-					if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, c graph.CallInfo, s, p int) (int, error) {
+					if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, c graph.CallInfo, s, p int) (graph.Transition[int], error) {
 						triggerCalls = append(triggerCalls, c)
-						return s + p, nil
+						return graph.To(s+p, joinName), nil
 					}); err != nil {
 						t.Fatal(err)
 					}

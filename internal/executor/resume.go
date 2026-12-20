@@ -120,8 +120,8 @@ func (r *Runner[S]) advanceLive(ctx context.Context, l *live[S], inputs []Resume
 		if err != nil {
 			return r.resultFromLiveWithErr(l, StatusFailed, fmt.Errorf("clone waiting state: %w", err))
 		}
-		call := CallInfo{RunID: l.header.RunID, InvocationID: inv.ID, CallID: inv.CallID, Node: inv.Node, Step: l.header.Steps, BranchIndex: inv.BranchIndex}
-		updated, err := r.limitedApply(ctx, opts.Limiter, obs, l.header.Revision, call, inv, state, input.value)
+		call := CallInfo{RunID: l.header.RunID, InvocationID: inv.ID, CallID: inv.CallID, Node: inv.Node, Step: l.header.Steps, BranchIndex: inv.BranchIndex, Attempt: inv.Attempt + 1}
+		transition, err := r.limitedApply(ctx, opts.Limiter, obs, l.header.Revision, call, inv, state, input.value)
 		if cancelled := ctx.Err(); cancelled != nil {
 			return r.resultFromLiveWithErr(l, StatusCancelled, cancelled)
 		}
@@ -133,7 +133,7 @@ func (r *Runner[S]) advanceLive(ctx context.Context, l *live[S], inputs []Resume
 			}
 			return r.resultFromLiveWithErr(l, status, err)
 		}
-		out := workResult[S]{ref: taskRef{id: inv.ID}, transition: model.ToTargets(updated, inv.Next), err: err}
+		out := workResult[S]{ref: taskRef{id: inv.ID}, transition: transition, err: err}
 		candidate, buildErr := r.resultChange(l, out, opts.MaxInvocations)
 		if buildErr != nil {
 			if errors.Is(buildErr, errInvocationBudget) {

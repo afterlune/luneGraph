@@ -176,13 +176,15 @@ func TestNestedGroups(t *testing.T) {
 func TestPauseResumeAndPayloadValidation(t *testing.T) {
 	g := graph.New[int]("wait")
 	node(t, g, "wait", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.Wait(v, "add", "done"), nil
+		return graph.Wait(v, "add"), nil
 	})
 	node(t, g, "done", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
 		return graph.EndExecution(v), nil
 	})
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterContinuation(g, "add", func(payload []byte) (int, error) { return strconv.Atoi(string(payload)) }, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) { return state + value, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "add", func(payload []byte) (int, error) { return strconv.Atoi(string(payload)) }, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+		return graph.To(state+value, "done"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)
@@ -377,14 +379,14 @@ func TestRegisterJSONContinuation(t *testing.T) {
 	}
 	g := graph.New[int](graph.Start)
 	node(t, g, graph.Start, func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-		return graph.Wait(v, "increment", "end"), nil
+		return graph.Wait(v, "increment"), nil
 	})
 	node(t, g, "end", func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
 		return graph.EndExecution(v), nil
 	})
 	edge(t, g, graph.Start, "end")
-	if err := graph.RegisterJSONContinuation(g, "increment", func(_ context.Context, _ graph.CallInfo, s int, p ResumePayload) (int, error) {
-		return s + p.Delta, nil
+	if err := graph.RegisterJSONContinuation(g, "increment", func(_ context.Context, _ graph.CallInfo, s int, p ResumePayload) (graph.Transition[int], error) {
+		return graph.To(s+p.Delta, "end"), nil
 	}); err != nil {
 		t.Fatalf("RegisterJSONContinuation error: %v", err)
 	}
@@ -416,7 +418,7 @@ func TestRunnerFork(t *testing.T) {
 	})
 	node(t, g, "step1", func(_ context.Context, call graph.CallInfo, state int) (graph.Transition[int], error) {
 		stepCalls++
-		return graph.Wait(state, "input", "finish"), nil
+		return graph.Wait(state, "input"), nil
 	})
 	node(t, g, "finish", func(_ context.Context, call graph.CallInfo, state int) (graph.Transition[int], error) {
 		finishCalls++
@@ -424,9 +426,9 @@ func TestRunnerFork(t *testing.T) {
 	})
 	edge(t, g, graph.Start, "step1")
 	edge(t, g, "step1", "finish")
-	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, call graph.CallInfo, state, delta int) (int, error) {
+	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, call graph.CallInfo, state, delta int) (graph.Transition[int], error) {
 		applyCalls++
-		return state + delta, nil
+		return graph.To(state+delta, "finish"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

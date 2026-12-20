@@ -52,7 +52,11 @@ func (r *Runner[S]) resultWithHeader(header Header, final *S, status Status) (Re
 }
 
 func (r *Runner[S]) resultFromLive(l *live[S], status Status) (Result[S], error) {
-	return r.resultWithHeader(l.header, l.final, status)
+	result, err := r.resultWithHeader(l.header, l.final, status)
+	if !l.header.Completed {
+		result.NextWakeAt = l.nextWakeAt()
+	}
+	return result, err
 }
 
 func (r *Runner[S]) resultFromLiveWithBudget(l *live[S], reason BudgetReason) (Result[S], error) {

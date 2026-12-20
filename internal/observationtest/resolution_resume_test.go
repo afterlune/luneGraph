@@ -91,7 +91,7 @@ func TestResolvedApplyInputPrefix(t *testing.T) {
 	})
 	for _, name := range []string{"a", "b"} {
 		node(t, g, name, func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-			return graph.Wait(s, "input", "end"), nil
+			return graph.Wait(s, "input"), nil
 		})
 		edge(t, g, "fork", name)
 	}
@@ -102,12 +102,12 @@ func TestResolvedApplyInputPrefix(t *testing.T) {
 		edge(t, g, name, "end")
 	}
 	interrupted := false
-	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (int, error) {
+	if err := graph.RegisterJSONContinuation(g, "input", func(_ context.Context, _ graph.CallInfo, s, p int) (graph.Transition[int], error) {
 		if p == 2 && !interrupted {
 			interrupted = true
-			return 99, graph.Interrupt(nil)
+			return graph.To(99, "end"), graph.Interrupt(nil)
 		}
-		return s + p, nil
+		return graph.To(s+p, "end"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

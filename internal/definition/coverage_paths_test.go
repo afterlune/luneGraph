@@ -13,11 +13,11 @@ func TestRegisterJSONContinuationDecodesTypedPayload(t *testing.T) {
 		Delta int `json:"delta"`
 	}
 	g := New[int]("entry")
-	if err := RegisterJSONContinuation[int, payload](g, "resume-json", func(_ context.Context, call model.CallInfo, state int, input payload) (int, error) {
+	if err := RegisterJSONContinuation[int, payload](g, "resume-json", func(_ context.Context, call model.CallInfo, state int, input payload) (model.Transition[int], error) {
 		if call.CallID != "c2" {
 			t.Fatalf("continuation call ID = %q", call.CallID)
 		}
-		return state + input.Delta, nil
+		return model.To(state+input.Delta, "done"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +27,8 @@ func TestRegisterJSONContinuationDecodesTypedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := continuation.Apply(context.Background(), model.CallInfo{CallID: "c2"}, 3, value)
-	if err != nil || got != 7 {
-		t.Fatalf("Apply = %d, %v; want 7", got, err)
+	if err != nil || model.ReadTransition(got).State != 7 {
+		t.Fatalf("Apply = %+v, %v; want 7", got, err)
 	}
 	if _, err := continuation.Decode([]byte("{")); err == nil {
 		t.Fatal("malformed JSON payload decoded successfully")

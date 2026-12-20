@@ -47,13 +47,15 @@ func TestFailGroupRemovesNestedActivationTree(t *testing.T) {
 func TestForkCopiesWaitingCheckpointAndReportsCloneFailure(t *testing.T) {
 	runner := executorTestRunner(t, "wait", []NodeSpec[int]{
 		executorTestNode("wait", func(_ context.Context, _ CallInfo, value int) (Transition[int], error) {
-			return model.Wait(value, "resume", "finish"), nil
+			return model.Wait(value, "resume"), nil
 		}, FailInvocation),
 		executorTestNode("finish", executorTestEnd, FailInvocation),
 	}, nil, map[string][]string{"wait": {"finish"}}, map[string]Continuation[int]{
 		"resume": {
 			Decode: func(payload []byte) (any, error) { return string(payload), nil },
-			Apply:  func(_ context.Context, _ CallInfo, state int, _ any) (int, error) { return state + 1, nil },
+			Apply: func(_ context.Context, _ CallInfo, state int, _ any) (Transition[int], error) {
+				return model.To(state+1, "finish"), nil
+			},
 		},
 	}, nil)
 	sourceExecution, source, err := runner.Start(context.Background(), "fork-source", 9, nil, Options{})
@@ -105,11 +107,11 @@ func TestObservedCallbacksReportSuccessAndFailure(t *testing.T) {
 				}
 				return 3, nil
 			},
-			Apply: func(_ context.Context, _ CallInfo, state int, value any) (int, error) {
+			Apply: func(_ context.Context, _ CallInfo, state int, value any) (Transition[int], error) {
 				if value == "bad" {
-					return state, boom
+					return Transition[int]{}, boom
 				}
-				return state + value.(int), nil
+				return model.EndExecution(state + value.(int)), nil
 			},
 		},
 	}, nil)
@@ -284,7 +286,7 @@ func TestDynamicFanOutAndExecutionHandleCoverage(t *testing.T) {
 
 		runner := executorTestRunner(t, "wait", []NodeSpec[int]{
 			executorTestNode("wait", func(_ context.Context, _ CallInfo, value int) (Transition[int], error) {
-				return model.Wait(value, "input", "done"), nil
+				return model.Wait(value, "input"), nil
 			}, FailInvocation),
 			executorTestNode("done", func(_ context.Context, _ CallInfo, value int) (Transition[int], error) {
 				return model.EndExecution(value), nil
@@ -292,8 +294,8 @@ func TestDynamicFanOutAndExecutionHandleCoverage(t *testing.T) {
 		}, nil, map[string][]string{"wait": {"done"}}, map[string]Continuation[int]{
 			"input": {
 				Decode: func(payload []byte) (any, error) { return string(payload), nil },
-				Apply: func(_ context.Context, _ CallInfo, state int, payload any) (int, error) {
-					return state + len(payload.(string)), nil
+				Apply: func(_ context.Context, _ CallInfo, state int, payload any) (Transition[int], error) {
+					return model.To(state+len(payload.(string)), "done"), nil
 				},
 			},
 		}, nil)

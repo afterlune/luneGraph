@@ -25,13 +25,14 @@ func executorTestWaitingRunner(t *testing.T, apply func(context.Context, CallInf
 			}
 			return value, nil
 		},
-		Apply: func(ctx context.Context, call CallInfo, state int, value any) (int, error) {
-			return apply(ctx, call, state, value.(int))
+		Apply: func(ctx context.Context, call CallInfo, state int, value any) (Transition[int], error) {
+			next, err := apply(ctx, call, state, value.(int))
+			return model.To(next, "done"), err
 		},
 	}
 	return executorTestRunner(t, "pause", []NodeSpec[int]{
 		executorTestNode("pause", func(_ context.Context, _ CallInfo, state int) (Transition[int], error) {
-			return model.Wait(state, "resume", "done"), nil
+			return model.Wait(state, "resume"), nil
 		}, FailInvocation),
 		executorTestNode("done", executorTestEnd, FailInvocation),
 	}, nil, map[string][]string{"pause": {"done"}}, map[string]Continuation[int]{"resume": continuation}, nil)
@@ -50,7 +51,7 @@ func TestResumeWaitingInvocationAndDecodeBoundaries(t *testing.T) {
 	runner := executorTestWaitingRunner(t, nil)
 	checkpoint := executorTestWaitingCheckpoint(t, runner)
 	inv := checkpoint.Invocations[0]
-	if inv.Status != InvocationWaiting || inv.Continuation != "resume" || inv.CallID == "" || len(inv.Next) != 1 {
+	if inv.Status != InvocationWaiting || inv.Continuation != "resume" || inv.CallID == "" {
 		t.Fatalf("waiting invocation = %+v", inv)
 	}
 

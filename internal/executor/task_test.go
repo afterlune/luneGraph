@@ -147,10 +147,10 @@ func TestBatchResumeSkipsSiblingCanceledByFailGroup(t *testing.T) {
 			return model.To(state, "wait-a", "wait-b"), nil
 		}, FailInvocation),
 		executorTestNode("wait-a", func(_ context.Context, _ CallInfo, state int) (Transition[int], error) {
-			return model.Wait(state, "cont", "done"), nil
+			return model.Wait(state, "cont"), nil
 		}, FailGroup),
 		executorTestNode("wait-b", func(_ context.Context, _ CallInfo, state int) (Transition[int], error) {
-			return model.Wait(state, "cont", "done"), nil
+			return model.Wait(state, "cont"), nil
 		}, FailGroup),
 		executorTestNode("done", executorTestEnd, FailInvocation),
 	}, nil, map[string][]string{
@@ -160,11 +160,11 @@ func TestBatchResumeSkipsSiblingCanceledByFailGroup(t *testing.T) {
 	}, map[string]Continuation[int]{
 		"cont": {
 			Decode: func(b []byte) (any, error) { return string(b), nil },
-			Apply: func(_ context.Context, _ CallInfo, state int, val any) (int, error) {
+			Apply: func(_ context.Context, _ CallInfo, state int, val any) (Transition[int], error) {
 				if val.(string) == "fail" {
-					return 0, boom
+					return Transition[int]{}, boom
 				}
-				return state + 1, nil
+				return model.To(state+1, "done"), nil
 			},
 		},
 	}, nil)

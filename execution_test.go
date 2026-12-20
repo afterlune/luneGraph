@@ -50,7 +50,7 @@ func TestPartialResumeAcrossParallelInvocations(t *testing.T) {
 	})
 	for _, name := range []string{"a", "b"} {
 		node(t, g, name, func(_ context.Context, _ graph.CallInfo, v int) (graph.Transition[int], error) {
-			return graph.Wait(v, "add", "join"), nil
+			return graph.Wait(v, "add"), nil
 		})
 		edge(t, g, "fork", name)
 	}
@@ -66,7 +66,9 @@ func TestPartialResumeAcrossParallelInvocations(t *testing.T) {
 		return graph.EndExecution(v), nil
 	})
 	edge(t, g, "join", "done")
-	if err := graph.RegisterContinuation(g, "add", func(b []byte) (int, error) { return strconv.Atoi(string(b)) }, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) { return state + value, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "add", func(b []byte) (int, error) { return strconv.Atoi(string(b)) }, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+		return graph.To(state+value, "join"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	r := intRunner(t, g)

@@ -30,6 +30,25 @@ type CallInfo struct {
 	Step uint64
 	// BranchIndex is the branch index within an activation group (0 for root/linear paths).
 	BranchIndex int
+	// Attempt is the 1-based attempt number for this callback invocation.
+	Attempt int
+}
+
+// RetryPolicy configures durable backoff retries for a node or join callback.
+// Zero disables retries (a single attempt runs).
+type RetryPolicy struct {
+	// MaxAttempts is the total number of attempts including the initial run.
+	// Values <= 1 disable retries.
+	MaxAttempts int
+	// Initial is the backoff delay after the first failed attempt.
+	Initial time.Duration
+	// MaxDelay caps exponential backoff delay. Zero leaves the delay uncapped.
+	MaxDelay time.Duration
+	// Multiplier scales delay per failed attempt. Zero defaults to 2.0.
+	Multiplier float64
+	// Retryable optionally filters retryable errors. Nil retries all errors
+	// except context.Canceled and TransitionError.
+	Retryable func(error) bool
 }
 
 // Clone makes an independent copy of state before a user callback runs.
@@ -80,6 +99,8 @@ type NodeSpec[S any] struct {
 	OnError FailureScope
 	// Timeout bounds each callback attempt after admission. Zero disables it.
 	Timeout time.Duration
+	// Retry optionally enables durable exponential-backoff retries.
+	Retry RetryPolicy
 }
 
 // JoinSpec merges branches from FanOutSource. It follows its sole outgoing
@@ -91,22 +112,20 @@ type JoinSpec[S any] struct {
 	OnError      FailureScope
 	// Timeout bounds each Merge attempt after admission. Zero disables it.
 	Timeout time.Duration
-	Quorum  int
-	// CanMerge is a fast, deterministic, side-effect-free predicate. It may be
-	// called repeatedly as branch outcomes change. By default it receives cloned
-	// parent and branch states; set CanMergeReadOnly to skip those clones when
-	// the predicate does not mutate any reference fields.
+	// Retry optionally enables durable exponential-backoff retries for Merge.
+	Retry  RetryPolicy
+	Quorum int
+	// CanMerge is a fast, deterministic, side-effect-free, read-only predicate.
+	// It may be called repeatedly as branch outcomes change without cloning
+	// parent or branch states; it must not mutate them or block. A panic is
+	// handled as a join failure according to OnError.
 	CanMerge func(parent S, branches []BranchResult[S]) bool
-	// CanMergeReadOnly skips cloning parent and branch states before calling
-	// CanMerge. Enable only when CanMerge strictly treats inputs as read-only.
-	// Merge still receives freshly cloned parent and joined branch states.
-	CanMergeReadOnly bool
 }
 
-// Continuation adapts an untyped persisted payload to a typed state handler.
+// Continuation adapts an untyped persisted payload to a typed transition handler.
 type Continuation[S any] struct {
 	Decode func([]byte) (any, error)
-	Apply  func(context.Context, CallInfo, S, any) (S, error)
+	Apply  func(context.Context, CallInfo, S, any) (Transition[S], error)
 	// Timeout bounds each Apply attempt after admission. Zero disables it.
 	Timeout time.Duration
 }

@@ -239,7 +239,7 @@ func addTeamDefinitionWithModels(g *graph.Graph[teamState], models ModelRegistry
 		return err
 	}
 	if err := g.AddNode(graph.NodeSpec[teamState]{Name: "approval", Run: func(_ context.Context, _ graph.CallInfo, s teamState) (graph.Transition[teamState], error) {
-		return graph.Wait(s, "approval", "finish"), nil
+		return graph.Wait(s, "approval"), nil
 	}}); err != nil {
 		return err
 	}
@@ -257,9 +257,9 @@ func addTeamDefinitionWithModels(g *graph.Graph[teamState], models ModelRegistry
 			return err
 		}
 	}
-	if err := graph.RegisterJSONContinuation(g, "approval", func(_ context.Context, _ graph.CallInfo, s teamState, approved bool) (teamState, error) {
+	if err := graph.RegisterJSONContinuation(g, "approval", func(_ context.Context, _ graph.CallInfo, s teamState, approved bool) (graph.Transition[teamState], error) {
 		s.Approved = approved
-		return s, nil
+		return graph.To(s, "finish"), nil
 	}); err != nil {
 		return err
 	}

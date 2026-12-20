@@ -139,7 +139,7 @@ func nestedRunner(t testing.TB, m nestedOracle, c *controller) *graph.Runner[nes
 		if s.Round == nestedRounds {
 			return graph.EndExecution(s), nil
 		}
-		return graph.Wait(s, "advance", "fork"), nil
+		return graph.Wait(s, "advance"), nil
 	})
 	for _, pair := range [][2]string{{"fork", "healthy"}, {"fork", "nested"}, {"healthy", "outerjoin"}, {"nested", "innerjoin"}, {"innerjoin", "deliver"}, {"outerjoin", "boundary"}, {"boundary", "fork"}} {
 		edge(pair[0], pair[1])
@@ -149,16 +149,16 @@ func nestedRunner(t testing.TB, m nestedOracle, c *controller) *graph.Runner[nes
 		edge(fmt.Sprintf("leaf%d", i), "innerjoin")
 	}
 	edge("deliver", "outerjoin")
-	if err := graph.RegisterContinuation(g, "advance", func(data []byte) (int, error) { return strconv.Atoi(string(data)) }, func(ctx context.Context, call graph.CallInfo, s nestedState, input int) (nestedState, error) {
+	if err := graph.RegisterContinuation(g, "advance", func(data []byte) (int, error) { return strconv.Atoi(string(data)) }, func(ctx context.Context, call graph.CallInfo, s nestedState, input int) (graph.Transition[nestedState], error) {
 		if err := c.attempt(ctx, call, "apply", s); err != nil {
 			s.Values["speculative"] = 1
-			return s, err
+			return graph.To(s, "fork"), err
 		}
 		if input != 1 {
-			return s, fmt.Errorf("unexpected nested continuation input %d", input)
+			return graph.To(s, "fork"), fmt.Errorf("unexpected nested continuation input %d", input)
 		}
 		s.Inputs++
-		return s, nil
+		return graph.To(s, "fork"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ func TestContinuationExecutionFailureIsPersisted(t *testing.T) {
 	boom := errors.New("apply failed")
 	g := graph.New[int]("wait")
 	if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", OnError: graph.FailExecution, Run: func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "input", "done"), nil
+		return graph.Wait(state, "input"), nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +105,8 @@ func TestContinuationExecutionFailureIsPersisted(t *testing.T) {
 		return graph.EndExecution(state), nil
 	})
 	edge(t, g, "wait", "done")
-	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 1, nil }, func(context.Context, graph.CallInfo, int, int) (int, error) {
-		return 0, boom
+	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 1, nil }, func(context.Context, graph.CallInfo, int, int) (graph.Transition[int], error) {
+		return graph.To(0, "done"), boom
 	}); err != nil {
 		t.Fatal(err)
 	}

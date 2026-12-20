@@ -85,14 +85,20 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 		if inv.BranchIndex < 0 || (inv.GroupID == "" && inv.BranchIndex != 0) {
 			return invalidCheckpoint("invocation %q has invalid branch index", inv.ID)
 		}
-		if inv.Status != InvocationWaiting && (inv.Continuation != "" || len(inv.Next) != 0) {
+		if inv.Attempt < 0 {
+			return invalidCheckpoint("invocation %q has negative attempt", inv.ID)
+		}
+		if inv.Status != InvocationWaiting && inv.Continuation != "" {
 			return invalidCheckpoint("invocation %q has stray continuation", inv.ID)
+		}
+		if inv.Status != InvocationSleeping && !inv.WakeAt.IsZero() {
+			return invalidCheckpoint("invocation %q has stray wake time", inv.ID)
 		}
 		if inv.Status != InvocationGroup && inv.ChildGroupID != "" {
 			return invalidCheckpoint("invocation %q has stray child group", inv.ID)
 		}
 		switch inv.Status {
-		case InvocationReady, InvocationWaiting:
+		case InvocationReady, InvocationWaiting, InvocationSleeping:
 			active = true
 			if inv.CallID == "" {
 				return invalidCheckpoint("active invocation %q has no callback ID", inv.ID)
@@ -100,16 +106,11 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 			if r.node(inv.Node) == nil {
 				return invalidCheckpoint("invocation %q has unknown node %q", inv.ID, inv.Node)
 			}
-			if inv.Status == InvocationWaiting {
-				if r.continuation(inv.Continuation) == nil {
-					return invalidCheckpoint("invocation %q has unknown continuation %q", inv.ID, inv.Continuation)
-				}
-				if err := r.checkTargets(inv.Node, inv.Next); err != nil {
-					return invalidCheckpoint("invocation %q: %v", inv.ID, err)
-				}
-				if err := r.checkJoinTargets(cp.Groups, &inv, inv.Next); err != nil {
-					return invalidCheckpoint("invocation %q: %v", inv.ID, err)
-				}
+			if inv.Status == InvocationWaiting && r.continuation(inv.Continuation) == nil {
+				return invalidCheckpoint("invocation %q has unknown continuation %q", inv.ID, inv.Continuation)
+			}
+			if inv.Status == InvocationSleeping && inv.WakeAt.IsZero() {
+				return invalidCheckpoint("sleeping invocation %q has zero wake time", inv.ID)
 			}
 		case InvocationGroup:
 			if inv.CallID != "" {
@@ -179,6 +180,12 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 		if group.JoinNode == "" && len(group.Branches) == 0 {
 			return invalidCheckpoint("group %q has invalid unjoined child count", group.ID)
 		}
+		if group.Attempt < 0 {
+			return invalidCheckpoint("group %q has negative attempt", group.ID)
+		}
+		if group.JoinNode == "" && !group.WakeAt.IsZero() {
+			return invalidCheckpoint("unjoined group %q has stray wake time", group.ID)
+		}
 		for index, branch := range group.Branches {
 			childID := branch.InvocationID
 			childIdx, exists := invIndices[childID]
@@ -200,7 +207,7 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 			if edge.Join != nil && (group.JoinNode == "" || branch.Target != group.JoinNode || child.Status != InvocationJoined || child.Node != group.JoinNode || branch.EntryTimeout != 0) {
 				return invalidCheckpoint("group %q has invalid branch metadata at index %d", group.ID, index)
 			}
-			if branch.EntryTimeout > 0 && child.Status != InvocationFailed && (child.Status != InvocationReady || child.Node != branch.Target) {
+			if branch.EntryTimeout > 0 && child.Status != InvocationFailed && ((child.Status != InvocationReady && child.Status != InvocationSleeping) || child.Node != branch.Target) {
 				return invalidCheckpoint("group %q retains an entry timeout after branch %d advanced", group.ID, index)
 			}
 			if branch.Error != "" && child.Status != InvocationFailed {
@@ -219,7 +226,7 @@ func (r *Runner[S]) validateCheckpoint(cp Checkpoint[S]) error {
 				break
 			}
 		}
-		if resolved {
+		if resolved || !group.WakeAt.IsZero() {
 			active = true
 		}
 	}

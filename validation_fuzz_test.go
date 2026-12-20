@@ -14,14 +14,16 @@ func FuzzCheckpointValidation(f *testing.F) {
 	}
 	g := graph.New[int]("wait")
 	if err := g.AddNode(graph.NodeSpec[int]{Name: "wait", Run: func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "input", "wait"), nil
+		return graph.Wait(state, "input"), nil
 	}}); err != nil {
 		f.Fatal(err)
 	}
 	if err := g.AddEdge("wait", "wait"); err != nil {
 		f.Fatal(err)
 	}
-	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (int, error) { return state, nil }); err != nil {
+	if err := graph.RegisterContinuation(g, "input", func([]byte) (int, error) { return 0, nil }, func(_ context.Context, _ graph.CallInfo, state, _ int) (graph.Transition[int], error) {
+		return graph.To(state, "wait"), nil
+	}); err != nil {
 		f.Fatal(err)
 	}
 	r, err := g.Compile(graph.Config[int]{DefinitionID: "fuzz-v1", Clone: func(state int) (int, error) { return state, nil }})

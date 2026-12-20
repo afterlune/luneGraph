@@ -13,13 +13,15 @@ import (
 func mountedRunner(t *testing.T) *graph.Runner[int] {
 	child := graph.New[int]("wait")
 	node(t, child, "wait", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
-		return graph.Wait(s, "value", "return"), nil
+		return graph.Wait(s, "value"), nil
 	})
 	node(t, child, "return", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
 		return graph.Return(s), nil
 	})
 	edge(t, child, "wait", "return")
-	if err := graph.RegisterContinuation(child, "value", func(p []byte) (int, error) { return strconv.Atoi(string(p)) }, func(_ context.Context, _ graph.CallInfo, s, input int) (int, error) { return s + input, nil }); err != nil {
+	if err := graph.RegisterContinuation(child, "value", func(p []byte) (int, error) { return strconv.Atoi(string(p)) }, func(_ context.Context, _ graph.CallInfo, s, input int) (graph.Transition[int], error) {
+		return graph.To(s+input, "return"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	parent := graph.New[int]("worker")

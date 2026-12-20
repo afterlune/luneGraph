@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"reflect"
 	"testing"
 )
@@ -11,9 +10,6 @@ import (
 func referenceCheckpointCopy[S any](src Checkpoint[S]) Checkpoint[S] {
 	out := src
 	out.Invocations = append([]Invocation[S](nil), src.Invocations...)
-	for i := range out.Invocations {
-		out.Invocations[i].Next = append([]string(nil), src.Invocations[i].Next...)
-	}
 	out.Groups = append([]ActivationGroup(nil), src.Groups...)
 	for i := range out.Groups {
 		out.Groups[i].Branches = append([]ActivationBranch(nil), src.Groups[i].Branches...)
@@ -40,21 +36,12 @@ func TestCheckpointCopyAgainstIndependentOracle(t *testing.T) {
 }
 
 func checkCopySequence[S any](t *testing.T, state func(int) S) {
-	rng := rand.New(rand.NewPCG(37, 91))
 	var dst Checkpoint[S]
 	for step, size := range []int{0, 1, 8, 9, 128, 512, 130, 9, 8, 0, 512, 1, 128, 0} {
 		final := state(step)
 		src := Checkpoint[S]{FormatVersion: CheckpointFormatVersion, RunID: "copy", DefinitionID: "typed", Revision: uint64(step + 1), Steps: uint64(step), NextID: 1000, ScheduleCursor: 77, Completed: step%2 == 0, Final: &final}
 		for i := range size {
 			inv := Invocation[S]{ID: fmt.Sprintf("i%d", i+1), CallID: fmt.Sprintf("c%d", i+1), Node: "node", State: state(i), Status: InvocationReady, GroupID: "g1", ChildGroupID: "g2", BranchIndex: i, Continuation: "advance"}
-			switch rng.IntN(4) {
-			case 0:
-				inv.Next = []string{}
-			case 1:
-				inv.Next = []string{"a"}
-			case 2:
-				inv.Next = []string{"a", "b", "c"}
-			}
 			src.Invocations = append(src.Invocations, inv)
 		}
 		if size > 0 {
@@ -62,10 +49,6 @@ func checkCopySequence[S any](t *testing.T, state func(int) S) {
 			src.Failure = &Failure{InvocationID: "i10", Node: "node", Message: "failure", PanicStack: "stack"}
 		}
 		oldInv, oldGroups := dst.Invocations, dst.Groups
-		oldRoutes := make([][]string, len(oldInv))
-		for i := range oldInv {
-			oldRoutes[i] = oldInv[i].Next
-		}
 		CopyInto(&dst, src)
 		want := referenceCheckpointCopy(src)
 		if !reflect.DeepEqual(dst, want) || !reflect.DeepEqual(Copy(src), want) {
@@ -84,23 +67,6 @@ func checkCopySequence[S any](t *testing.T, state func(int) S) {
 				if !reflect.DeepEqual(entry, ActivationGroup{}) {
 					t.Fatal("group tail retained")
 				}
-			}
-		}
-		for i, inv := range src.Invocations {
-			if inv.Next == nil || len(inv.Next) == 0 {
-				if i < len(oldRoutes) {
-					for _, value := range oldRoutes[i] {
-						if value != "" {
-							t.Fatal("obsolete route retained")
-						}
-					}
-				}
-			} else {
-				dst.Invocations[i].Next[0] = "changed"
-				if src.Invocations[i].Next[0] != "a" {
-					t.Fatal("route structure shared")
-				}
-				dst.Invocations[i].Next[0] = "a"
 			}
 		}
 		if len(dst.Groups) > 0 {

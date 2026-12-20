@@ -9,7 +9,7 @@ import (
 type Header struct {
 	FormatVersion                           uint32
 	RunID                                   string
-	DefinitionID                            string `json:"MachineID"`
+	DefinitionID                            string
 	Revision, Steps, NextID, ScheduleCursor uint64
 	Completed, HadLocalFailures             bool
 	Failure                                 *Failure
@@ -47,9 +47,6 @@ func copyFailure(f *Failure) *Failure {
 // except when cp is terminal. Executors submit only changed records.
 func (cp Checkpoint[S]) Change() Change[S] {
 	inv := slices.Clone(cp.Invocations)
-	for i := range inv {
-		inv[i].Next = slices.Clone(cp.Invocations[i].Next)
-	}
 	groups := slices.Clone(cp.Groups)
 	for i := range groups {
 		groups[i].Branches = slices.Clone(cp.Groups[i].Branches)

@@ -264,7 +264,7 @@ func TestSubgraphCanContainFanoutAndJoin(t *testing.T) {
 func TestSubgraphContinuationRecovers(t *testing.T) {
 	child := graph.New[int]("ask")
 	node(t, child, "ask", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-		return graph.Wait(state, "add", "return"), nil
+		return graph.Wait(state, "add"), nil
 	})
 	node(t, child, "return", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 		return graph.Return(state), nil
@@ -274,12 +274,12 @@ func TestSubgraphContinuationRecovers(t *testing.T) {
 	var applied []graph.CallInfo
 	if err := graph.RegisterContinuation(child, "add", func(payload []byte) (int, error) {
 		return strconv.Atoi(string(payload))
-	}, func(_ context.Context, call graph.CallInfo, state, value int) (int, error) {
+	}, func(_ context.Context, call graph.CallInfo, state, value int) (graph.Transition[int], error) {
 		applied = append(applied, call)
 		if len(applied) == 1 {
 			store.reject.Store(true)
 		}
-		return state + value, nil
+		return graph.To(state+value, "return"), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestSubgraphContinuationRecovers(t *testing.T) {
 		t.Fatalf("paused = %+v, %v", paused, err)
 	}
 	invocation := mustCheckpoint(pausedExecution).Invocations[0]
-	if invocation.Node != "worker/ask" || invocation.Continuation != "worker/add" || len(invocation.Next) != 1 || invocation.Next[0] != "worker/return" {
+	if invocation.Node != "worker/ask" || invocation.Continuation != "worker/add" {
 		t.Fatalf("waiting invocation = %+v", invocation)
 	}
 
@@ -375,7 +375,9 @@ func TestSubgraphCompileRejectsInvalidComposition(t *testing.T) {
 			t.Fatal(err)
 		}
 		decode := func(data []byte) (int, error) { return strconv.Atoi(string(data)) }
-		apply := func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) { return state + value, nil }
+		apply := func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+			return graph.To(state+value, "return"), nil
+		}
 		if err := graph.RegisterContinuation(root, "worker/add", decode, apply); err != nil {
 			t.Fatal(err)
 		}
@@ -455,7 +457,7 @@ func TestContinuationScopeBindingsWithSlashesAndNestedSubgraphs(t *testing.T) {
 	t.Run("root continuation key with slash", func(t *testing.T) {
 		root := graph.New[int]("ask")
 		node(t, root, "ask", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-			return graph.Wait(state, "approval/v1", "done"), nil
+			return graph.Wait(state, "approval/v1"), nil
 		})
 		node(t, root, "done", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
 			return graph.EndExecution(state), nil
@@ -463,8 +465,8 @@ func TestContinuationScopeBindingsWithSlashesAndNestedSubgraphs(t *testing.T) {
 		edge(t, root, "ask", "done")
 		if err := graph.RegisterContinuation(root, "approval/v1", func(payload []byte) (int, error) {
 			return strconv.Atoi(string(payload))
-		}, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) {
-			return state + value, nil
+		}, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+			return graph.To(state+value, "done"), nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -495,15 +497,15 @@ func TestContinuationScopeBindingsWithSlashesAndNestedSubgraphs(t *testing.T) {
 		})
 		if err := graph.RegisterContinuation(inner, "secret", func([]byte) (int, error) {
 			return 1, nil
-		}, func(_ context.Context, _ graph.CallInfo, state, value int) (int, error) {
-			return state + value, nil
+		}, func(_ context.Context, _ graph.CallInfo, state, value int) (graph.Transition[int], error) {
+			return graph.EndExecution(state + value), nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 
 		outer := graph.New[int]("leak")
 		node(t, outer, "leak", func(_ context.Context, _ graph.CallInfo, state int) (graph.Transition[int], error) {
-			return graph.Wait(state, "inner/secret", "inner"), nil
+			return graph.Wait(state, "inner/secret"), nil
 		})
 		if err := outer.AddSubgraph("inner", inner); err != nil {
 			t.Fatal(err)

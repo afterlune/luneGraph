@@ -4,6 +4,7 @@ package graph
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/afterlune/luneGraph/internal/definition"
 	"github.com/afterlune/luneGraph/internal/executor"
@@ -49,6 +50,7 @@ type (
 	PendingInvocation = model.PendingInvocation
 	// Result describes one public call; BudgetReason is set only for StatusBudget.
 	Result[S any]    = model.Result[S]
+	RetryPolicy      = model.RetryPolicy
 	ResumeInput      = model.ResumeInput
 	Execution[S any] = executor.Execution[S]
 	Runner[S any]    = executor.Runner[S]
@@ -90,17 +92,19 @@ const (
 	ActionEndBranch      = model.ActionEndBranch
 	ActionEndExecution   = model.ActionEndExecution
 	ActionReturn         = model.ActionReturn
+	ActionSleep          = model.ActionSleep
 
 	FailInvocation = model.FailInvocation
 	FailGroup      = model.FailGroup
 	FailExecution  = model.FailExecution
 
-	InvocationReady   = model.InvocationReady
-	InvocationWaiting = model.InvocationWaiting
-	InvocationGroup   = model.InvocationGroup
-	InvocationJoined  = model.InvocationJoined
-	InvocationEnded   = model.InvocationEnded
-	InvocationFailed  = model.InvocationFailed
+	InvocationReady    = model.InvocationReady
+	InvocationWaiting  = model.InvocationWaiting
+	InvocationGroup    = model.InvocationGroup
+	InvocationSleeping = model.InvocationSleeping
+	InvocationJoined   = model.InvocationJoined
+	InvocationEnded    = model.InvocationEnded
+	InvocationFailed   = model.InvocationFailed
 
 	StatusCompleted             = model.StatusCompleted
 	StatusCompletedWithFailures = model.StatusCompletedWithFailures
@@ -171,13 +175,14 @@ func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]
 }
 
 // RegisterContinuation adapts a typed continuation handler to persisted bytes.
-// Apply receives a CallInfo whose CallID remains stable across recovery replays.
-func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, CallInfo, S, P) (S, error)) error {
+// Apply receives a CallInfo whose CallID remains stable across recovery replays
+// and returns the next Transition relative to the suspending node's edges.
+func RegisterContinuation[S, P any](g *Graph[S], key string, decode func([]byte) (P, error), apply func(context.Context, CallInfo, S, P) (Transition[S], error)) error {
 	return definition.RegisterContinuation(g, key, decode, apply)
 }
 
 // RegisterJSONContinuation registers a typed continuation that unmarshals its payload as JSON into P.
-func RegisterJSONContinuation[S, P any](g *Graph[S], key string, apply func(context.Context, CallInfo, S, P) (S, error)) error {
+func RegisterJSONContinuation[S, P any](g *Graph[S], key string, apply func(context.Context, CallInfo, S, P) (Transition[S], error)) error {
 	return definition.RegisterJSONContinuation(g, key, apply)
 }
 
@@ -214,10 +219,19 @@ func ToTargets[S any](state S, targets []string) Transition[S] {
 }
 
 // Wait commits state and suspends this invocation for a registered continuation.
-// After Apply updates state, execution follows the required target or fans out
-// to additional declared targets.
-func Wait[S any](state S, continuation, target string, additionalTargets ...string) Transition[S] {
-	return model.Wait(state, continuation, target, additionalTargets...)
+// Its Apply handler returns the next Transition relative to the suspending node.
+func Wait[S any](state S, continuation string) Transition[S] {
+	return model.Wait(state, continuation)
+}
+
+// Sleep commits state, waits for delay, and then executes target.
+func Sleep[S any](state S, delay time.Duration, target string) Transition[S] {
+	return model.Sleep(state, delay, target)
+}
+
+// SleepUntil commits state, waits until wakeAt, and then executes target.
+func SleepUntil[S any](state S, wakeAt time.Time, target string) Transition[S] {
+	return model.SleepUntil(state, wakeAt, target)
 }
 
 // FanOut creates one independent child invocation for each branch.

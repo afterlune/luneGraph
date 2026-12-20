@@ -38,7 +38,6 @@ func Run(t *testing.T, open func(*testing.T) graph.Store[State]) {
 			t.Fatal(err)
 		}
 		initial.Invocations[0].State.Values["n"] = 99
-		initial.Invocations[0].Next[0] = "changed"
 		initial.Groups[0].Branches[0].InvocationID = "changed"
 
 		loaded, err := store.Load(ctx, "run")
@@ -47,7 +46,6 @@ func Run(t *testing.T, open func(*testing.T) graph.Store[State]) {
 		}
 		assertFixture(t, loaded, 1)
 		loaded.Invocations[0].State.Values["n"] = 88
-		loaded.Invocations[0].Next[0] = "changed"
 		loaded.Groups[0].Branches[0].InvocationID = "changed"
 
 		again, err := store.Load(ctx, "run")
@@ -289,7 +287,7 @@ func fixture() graph.Checkpoint[State] {
 		DefinitionID:  "machine-v1",
 		Revision:      1,
 
-		Invocations:      []graph.Invocation[State]{{ID: "i1", CallID: "c2", State: State{Values: map[string]int{"n": 1}}, Next: []string{"next"}}},
+		Invocations:      []graph.Invocation[State]{{ID: "i1", CallID: "c2", State: State{Values: map[string]int{"n": 1}}}},
 		Groups:           []graph.ActivationGroup{{ID: "g1", CallID: "c3", Branches: []graph.ActivationBranch{{InvocationID: "i1"}}}},
 		HadLocalFailures: true,
 	}
@@ -297,7 +295,7 @@ func fixture() graph.Checkpoint[State] {
 
 func assertFixture(t *testing.T, value graph.Checkpoint[State], revision uint64) {
 	t.Helper()
-	if value.Revision != revision || value.Invocations[0].CallID != "c2" || value.Groups[0].CallID != "c3" || value.Invocations[0].State.Values["n"] != 1 || value.Invocations[0].Next[0] != "next" || value.Groups[0].Branches[0].InvocationID != "i1" || !value.HadLocalFailures {
+	if value.Revision != revision || value.Invocations[0].CallID != "c2" || value.Groups[0].CallID != "c3" || value.Invocations[0].State.Values["n"] != 1 || value.Groups[0].Branches[0].InvocationID != "i1" || !value.HadLocalFailures {
 		t.Fatalf("stored checkpoint was mutated: %+v", value)
 	}
 }

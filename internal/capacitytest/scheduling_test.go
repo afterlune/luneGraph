@@ -42,7 +42,7 @@ func TestWideRotationAcrossBudgetAndWait(t *testing.T) {
 						return graph.To(s, target), nil
 					}
 					if i == 1 && s.Round == 1 {
-						return graph.Wait(s, "advance", target), nil
+						return graph.Wait(s, "advance"), nil
 					}
 					want := 1
 					if i < 2 {
@@ -58,7 +58,7 @@ func TestWideRotationAcrossBudgetAndWait(t *testing.T) {
 					addEdge(t, g, target, target)
 				}
 			}
-			continuation(t, g)
+			continuation(t, g, "branch-1")
 			r, store := compile(t, g), openStore(t, kind)
 			opts := graph.Options{MaxSteps: 1, MaxConcurrency: 1}
 			optsStore := store

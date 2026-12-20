@@ -106,13 +106,42 @@ func (m adaptedMount[P, C]) flattenInto(prefix, returnTarget string, clone model
 		b.continuationNames[c.Key] = fmt.Sprintf("continuation %q", c.Key)
 		b.continuations = append(b.continuations, model.CompiledContinuation[P]{
 			Key:  c.Key,
-			Cont: adaptContinuation(c.Cont, m.adapter),
+			Cont: adaptContinuation(c.Cont, m.adapter, clone),
 		})
 	}
 	for from, targets := range cb.edgesByFrom {
 		b.edgesByFrom[from] = append(b.edgesByFrom[from], targets...)
 	}
 	return nil
+}
+
+func mapAdaptedTransition[P, C any](cTr model.Transition[C], pState P, adapter SubgraphAdapter[P, C], parentClone model.Clone[P]) (model.Transition[P], error) {
+	mapBranch := func(cBranch C) (P, error) {
+		base := pState
+		if parentClone != nil {
+			var cloneErr error
+			base, cloneErr = parentClone(pState)
+			if cloneErr != nil {
+				var zero P
+				return zero, cloneErr
+			}
+		}
+		return adapter.Inject(base, cBranch)
+	}
+	mapMain := func(cOut C) (P, error) {
+		return adapter.Inject(pState, cOut)
+	}
+	if model.ReadTransition(cTr).Action == model.ActionFanOut && len(model.ReadTransition(cTr).Branches) > 0 && parentClone != nil {
+		mapMain = func(cOut C) (P, error) {
+			base, cloneErr := parentClone(pState)
+			if cloneErr != nil {
+				var zero P
+				return zero, cloneErr
+			}
+			return adapter.Inject(base, cOut)
+		}
+	}
+	return model.MapTransition(cTr, mapMain, mapBranch)
 }
 
 func adaptNodeFunc[P, C any](run model.NodeFunc[C], adapter SubgraphAdapter[P, C], parentClone model.Clone[P]) model.NodeFunc[P] {
@@ -125,43 +154,18 @@ func adaptNodeFunc[P, C any](run model.NodeFunc[C], adapter SubgraphAdapter[P, C
 		if err != nil {
 			return model.Transition[P]{}, err
 		}
-		mapBranch := func(cBranch C) (P, error) {
-			base := pState
-			if parentClone != nil {
-				var cloneErr error
-				base, cloneErr = parentClone(pState)
-				if cloneErr != nil {
-					var zero P
-					return zero, cloneErr
-				}
-			}
-			return adapter.Inject(base, cBranch)
-		}
-		mapMain := func(cOut C) (P, error) {
-			return adapter.Inject(pState, cOut)
-		}
-		if model.ReadTransition(cTr).Action == model.ActionFanOut && len(model.ReadTransition(cTr).Branches) > 0 && parentClone != nil {
-			mapMain = func(cOut C) (P, error) {
-				base, cloneErr := parentClone(pState)
-				if cloneErr != nil {
-					var zero P
-					return zero, cloneErr
-				}
-				return adapter.Inject(base, cOut)
-			}
-		}
-		return model.MapTransition(cTr, mapMain, mapBranch)
+		return mapAdaptedTransition(cTr, pState, adapter, parentClone)
 	}
 }
 
 func adaptJoinSpec[P, C any](spec model.JoinSpec[C], adapter SubgraphAdapter[P, C]) model.JoinSpec[P] {
 	out := model.JoinSpec[P]{
-		Name:             spec.Name,
-		FanOutSource:     spec.FanOutSource,
-		OnError:          spec.OnError,
-		Timeout:          spec.Timeout,
-		Quorum:           spec.Quorum,
-		CanMergeReadOnly: spec.CanMergeReadOnly,
+		Name:         spec.Name,
+		FanOutSource: spec.FanOutSource,
+		OnError:      spec.OnError,
+		Timeout:      spec.Timeout,
+		Retry:        spec.Retry,
+		Quorum:       spec.Quorum,
 		Merge: func(ctx context.Context, call model.CallInfo, pParent P, pBranches []model.BranchResult[P]) (P, error) {
 			cParent, err := adapter.Extract(pParent)
 			if err != nil {
@@ -219,20 +223,20 @@ func adaptJoinSpec[P, C any](spec model.JoinSpec[C], adapter SubgraphAdapter[P, 
 	return out
 }
 
-func adaptContinuation[P, C any](cont model.Continuation[C], adapter SubgraphAdapter[P, C]) model.Continuation[P] {
+func adaptContinuation[P, C any](cont model.Continuation[C], adapter SubgraphAdapter[P, C], parentClone model.Clone[P]) model.Continuation[P] {
 	return model.Continuation[P]{
 		Decode:  cont.Decode,
 		Timeout: cont.Timeout,
-		Apply: func(ctx context.Context, call model.CallInfo, pState P, value any) (P, error) {
+		Apply: func(ctx context.Context, call model.CallInfo, pState P, value any) (model.Transition[P], error) {
 			cState, err := adapter.Extract(pState)
 			if err != nil {
-				return pState, err
+				return model.Transition[P]{}, err
 			}
-			cOut, err := cont.Apply(ctx, call, cState, value)
+			cTr, err := cont.Apply(ctx, call, cState, value)
 			if err != nil {
-				return pState, err
+				return model.Transition[P]{}, err
 			}
-			return adapter.Inject(pState, cOut)
+			return mapAdaptedTransition(cTr, pState, adapter, parentClone)
 		},
 	}
 }

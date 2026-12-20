@@ -13,18 +13,19 @@ import (
 )
 
 // CheckpointFormatVersion is the format emitted and accepted by this runner.
-const CheckpointFormatVersion uint32 = 9
+const CheckpointFormatVersion uint32 = 10
 
 // InvocationStatus describes one path's scheduling state.
 type InvocationStatus uint8
 
 const (
-	InvocationReady   InvocationStatus = 1
-	InvocationWaiting InvocationStatus = 2
-	InvocationGroup   InvocationStatus = 3
-	InvocationJoined  InvocationStatus = 4
-	InvocationEnded   InvocationStatus = 5
-	InvocationFailed  InvocationStatus = 6
+	InvocationReady    InvocationStatus = 1
+	InvocationWaiting  InvocationStatus = 2
+	InvocationGroup    InvocationStatus = 3
+	InvocationSleeping InvocationStatus = 4
+	InvocationJoined   InvocationStatus = 5
+	InvocationEnded    InvocationStatus = 6
+	InvocationFailed   InvocationStatus = 7
 )
 
 func (s InvocationStatus) String() string {
@@ -37,6 +38,8 @@ func (s InvocationStatus) String() string {
 		return "waiting"
 	case InvocationGroup:
 		return "group"
+	case InvocationSleeping:
+		return "sleeping"
 	case InvocationJoined:
 		return "joined"
 	case InvocationEnded:
@@ -66,11 +69,13 @@ func (s *InvocationStatus) UnmarshalText(text []byte) error {
 		*s = InvocationWaiting
 	case "group", "3":
 		*s = InvocationGroup
-	case "joined", "4":
+	case "sleeping", "4":
+		*s = InvocationSleeping
+	case "joined", "5":
 		*s = InvocationJoined
-	case "ended", "5":
+	case "ended", "6":
 		*s = InvocationEnded
-	case "failed", "6":
+	case "failed", "7":
 		*s = InvocationFailed
 	default:
 		return fmt.Errorf("invalid invocation status %q", string(text))
@@ -88,6 +93,8 @@ func (s InvocationStatus) MarshalJSON() ([]byte, error) {
 		return []byte(`"waiting"`), nil
 	case InvocationGroup:
 		return []byte(`"group"`), nil
+	case InvocationSleeping:
+		return []byte(`"sleeping"`), nil
 	case InvocationJoined:
 		return []byte(`"joined"`), nil
 	case InvocationEnded:
@@ -119,9 +126,9 @@ func (s *InvocationStatus) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Invocation is a resumable path. Node is the next node when ready and the
-// suspending node when waiting. CallID identifies its pending node or
-// continuation callback.
+// Invocation is a resumable path. Node is the next node when ready or sleeping
+// and the suspending node when waiting. CallID identifies its pending node,
+// sleep wake-up, or continuation callback.
 type Invocation[S any] struct {
 	ID           string
 	CallID       string
@@ -132,7 +139,8 @@ type Invocation[S any] struct {
 	ChildGroupID string
 	BranchIndex  int
 	Continuation string
-	Next         []string
+	Attempt      int       `json:",omitempty"`
+	WakeAt       time.Time `json:",omitempty"`
 }
 
 // ActivationBranch stores the stable, ordered identity and outcome metadata
@@ -158,6 +166,8 @@ type ActivationGroup struct {
 	ParentID string
 	JoinNode string
 	Branches []ActivationBranch
+	Attempt  int       `json:",omitempty"`
+	WakeAt   time.Time `json:",omitempty"`
 }
 
 // Failure records the execution-level failure of a completed run.
@@ -175,7 +185,7 @@ type Failure struct {
 type Checkpoint[S any] struct {
 	FormatVersion  uint32
 	RunID          string
-	DefinitionID   string `json:"MachineID"`
+	DefinitionID   string
 	Revision       uint64
 	Steps          uint64
 	NextID         uint64
@@ -199,8 +209,11 @@ type Result[S any] struct {
 	Status Status
 	// BudgetReason identifies the limit when Status is StatusBudget; otherwise it is empty.
 	BudgetReason BudgetReason
-	Header       Header
-	Final        *S
+	// NextWakeAt reports the earliest scheduled durable timer or retry wake-up
+	// time when the execution is non-terminal and has sleeping work.
+	NextWakeAt *time.Time
+	Header     Header
+	Final      *S
 }
 
 // PendingInvocation identifies one waiting continuation without exposing its state.
@@ -255,7 +268,11 @@ type Options struct {
 	// DrainTimeout bounds how long a call waits for cancelled in-flight callbacks
 	// to return before detaching them and returning ErrDrainTimeout. Zero waits
 	// indefinitely for cooperative exit; negative values are invalid.
-	DrainTimeout    time.Duration
+	DrainTimeout time.Duration
+	// WaitForTimers keeps the call running until pending durable timers or retry
+	// backoffs become due (or ctx is canceled). When false, the call returns
+	// StatusWaiting with NextWakeAt set when only sleeping work remains.
+	WaitForTimers   bool
 	FailureOverride *FailureScope
 }
 

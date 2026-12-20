@@ -1,9 +1,55 @@
 package executor
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"time"
 )
+
+func isRetryable(policy RetryPolicy, err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var trErr *TransitionError
+	if errors.As(err, &trErr) {
+		return false
+	}
+	if policy.Retryable != nil {
+		return policy.Retryable(err)
+	}
+	return true
+}
+
+func retryDelay(policy RetryPolicy, attempt int) time.Duration {
+	if policy.Initial <= 0 {
+		return 0
+	}
+	mult := policy.Multiplier
+	if mult == 0 {
+		mult = 2.0
+	}
+	delay := float64(policy.Initial)
+	for i := 1; i < attempt; i++ {
+		delay *= mult
+		if policy.MaxDelay > 0 && delay >= float64(policy.MaxDelay) {
+			return policy.MaxDelay
+		}
+	}
+	if delay >= float64(math.MaxInt64) {
+		if policy.MaxDelay > 0 {
+			return policy.MaxDelay
+		}
+		return time.Duration(math.MaxInt64)
+	}
+	d := time.Duration(delay)
+	if policy.MaxDelay > 0 && d > policy.MaxDelay {
+		return policy.MaxDelay
+	}
+	return d
+}
 
 // recordFailure changes a candidate position. An execution-level error
 // leaves a terminal candidate for the caller to commit before returning.
@@ -42,8 +88,9 @@ func markInvocationFailed[S any](pos *candidatePosition[S], inv *Invocation[S], 
 	}
 	inv.Status = InvocationFailed
 	inv.CallID = ""
-	inv.Next = nil
 	inv.Continuation = ""
+	inv.WakeAt = time.Time{}
+	inv.Attempt = 0
 	return nil
 }
 

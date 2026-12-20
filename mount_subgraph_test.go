@@ -86,7 +86,7 @@ func TestMountSubgraphFanOutJoinContinuationAndDurability(t *testing.T) {
 		Name:    "wait",
 		OnError: graph.FailExecution,
 		Run: func(_ context.Context, _ graph.CallInfo, c mountChildState) (graph.Transition[mountChildState], error) {
-			return graph.Wait(c, "add", "exit"), nil
+			return graph.Wait(c, "add"), nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -103,9 +103,9 @@ func TestMountSubgraphFanOutJoinContinuationAndDurability(t *testing.T) {
 	if err := graph.RegisterContinuationSpec(child, graph.ContinuationSpec[mountChildState, int]{
 		Key:    "add",
 		Decode: graph.JSONDecode[int],
-		Apply: func(_ context.Context, _ graph.CallInfo, c mountChildState, delta int) (mountChildState, error) {
+		Apply: func(_ context.Context, _ graph.CallInfo, c mountChildState, delta int) (graph.Transition[mountChildState], error) {
 			c.Value += delta
-			return c, nil
+			return graph.To(c, "exit"), nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestMountSubgraphNestedAndValidationAndErrors(t *testing.T) {
 					case "join-extract", "can-merge-extract":
 						return graph.FanOut(c, graph.Branch[mountChildState]{Target: "w", State: c}), nil
 					case "cont-extract", "cont-inject":
-						return graph.Wait(c, "k", "done"), nil
+						return graph.Wait(c, "k"), nil
 					default:
 						return graph.Return(c), nil
 					}
@@ -372,8 +372,8 @@ func TestMountSubgraphNestedAndValidationAndErrors(t *testing.T) {
 					},
 				})
 				_ = cg.AddEdge("entry", "done")
-				_ = graph.RegisterJSONContinuation(cg, "k", func(_ context.Context, _ graph.CallInfo, c mountChildState, _ int) (mountChildState, error) {
-					return c, nil
+				_ = graph.RegisterJSONContinuation(cg, "k", func(_ context.Context, _ graph.CallInfo, c mountChildState, _ int) (graph.Transition[mountChildState], error) {
+					return graph.To(c, "done"), nil
 				})
 			}
 			pg := graph.New[mountParentState]("m")

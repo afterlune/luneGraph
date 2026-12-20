@@ -39,7 +39,7 @@ func TestInvocationIndexTracksAppendCompactionAndCandidateCopy(t *testing.T) {
 	if checkpoint.Invocations[1].ID != "i2" {
 		t.Fatalf("compaction modified the source checkpoint: %+v", checkpoint.Invocations)
 	}
-	if tail := candidate.Invocations[:cap(candidate.Invocations)]; tail[2].ID != "" || tail[2].State != 0 || tail[2].Next != nil {
+	if tail := candidate.Invocations[:cap(candidate.Invocations)]; tail[2].ID != "" || tail[2].State != 0 {
 		t.Fatalf("compaction retained removed invocation: %+v", tail[2])
 	}
 

@@ -2,6 +2,10 @@ package executor
 
 import (
 	"fmt"
+	"math"
+	"time"
+
+	"github.com/afterlune/luneGraph/internal/model"
 )
 
 type commitCandidate[S any] struct {
@@ -14,6 +18,7 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 	id := out.ref.id
 	scope := FailInvocation
 	node := ""
+	var retry RetryPolicy
 	if out.ref.isJoin {
 		lg, _, _ := l.group(id, out.ref.slot)
 		g := lg.group
@@ -21,9 +26,11 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 		node = g.JoinNode
 		if lg.join != nil {
 			scope = lg.join.Spec.OnError
+			retry = lg.join.Spec.Retry
 		} else if node != "" {
 			if j := r.join(node); j != nil {
 				scope = j.Spec.OnError
+				retry = j.Spec.Retry
 			}
 		}
 	} else {
@@ -33,8 +40,40 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 		}
 		if out.node != nil && out.node.Spec.Name == node {
 			scope = out.node.Spec.OnError
+			retry = out.node.Spec.Retry
 		} else if n := r.node(node); n != nil {
 			scope = n.Spec.OnError
+			retry = n.Spec.Retry
+		}
+	}
+	// Schedule a durable retry backoff before invoking failure policy when eligible.
+	if out.err != nil && retry.MaxAttempts > 1 && isRetryable(retry, out.err) {
+		if out.ref.isJoin {
+			if lg, _, ok := l.group(out.ref.id, out.ref.slot); ok && lg.group.Attempt+1 < retry.MaxAttempts {
+				if l.header.NextID == math.MaxUint64 {
+					return commitCandidate[S]{}, ErrExecutionLimit
+				}
+				h := l.header.Clone()
+				g := lg.group
+				g.Attempt++
+				g.CallID = model.AllocID(&h.NextID, "c")
+				g.WakeAt = time.Now().UTC().Add(retryDelay(retry, g.Attempt))
+				return commitCandidate[S]{Change: Change[S]{Header: h, UpsertGroups: []ActivationGroup{g}}}, nil
+			}
+		} else {
+			if inv, _, ok := l.invocation(out.ref.id, out.ref.slot); ok && inv.Status != InvocationWaiting && inv.Attempt+1 < retry.MaxAttempts {
+				if l.header.NextID == math.MaxUint64 {
+					return commitCandidate[S]{}, ErrExecutionLimit
+				}
+				h := l.header.Clone()
+				updated := *inv
+				updated.Attempt++
+				updated.CallID = model.AllocID(&h.NextID, "c")
+				updated.Status = InvocationSleeping
+				updated.WakeAt = time.Now().UTC().Add(retryDelay(retry, updated.Attempt))
+				updated.Continuation = ""
+				return commitCandidate[S]{Change: Change[S]{Header: h, UpsertInvocations: []Invocation[S]{updated}}}, nil
+			}
 		}
 	}
 	// Caller applies its per-invocation override before invoking this method.
@@ -70,6 +109,8 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 		} else if g.JoinNode == "" {
 			parent.Status = InvocationEnded
 			parent.CallID = ""
+			parent.WakeAt = time.Time{}
+			parent.Attempt = 0
 		} else {
 			parent.State = out.state
 			next := ""
@@ -79,6 +120,8 @@ func (r *Runner[S]) resultChange(l *live[S], out workResult[S], maxInvocations i
 			if next == "" {
 				parent.Status = InvocationEnded
 				parent.CallID = ""
+				parent.WakeAt = time.Time{}
+				parent.Attempt = 0
 			} else if err := r.setTarget(&after, parent, next); err != nil {
 				return commitCandidate[S]{}, &TransitionError{InvocationID: id, Node: node, Cause: err}
 			}

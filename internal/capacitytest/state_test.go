@@ -63,17 +63,17 @@ func compile(t testing.TB, g *graph.Graph[state]) *graph.Runner[state] {
 	return r
 }
 
-func continuation(t testing.TB, g *graph.Graph[state]) {
+func continuation(t testing.TB, g *graph.Graph[state], target string) {
 	t.Helper()
-	if err := graph.RegisterContinuation(g, "advance", func(p []byte) (int, error) { return strconv.Atoi(string(p)) }, func(_ context.Context, call graph.CallInfo, s state, input int) (state, error) {
+	if err := graph.RegisterContinuation(g, "advance", func(p []byte) (int, error) { return strconv.Atoi(string(p)) }, func(_ context.Context, call graph.CallInfo, s state, input int) (graph.Transition[state], error) {
 		if err := checkIdentity(call, s); err != nil {
-			return s, err
+			return graph.Transition[state]{}, err
 		}
 		if input != 1 {
-			return s, fmt.Errorf("input = %d, want 1", input)
+			return graph.Transition[state]{}, fmt.Errorf("input = %d, want 1", input)
 		}
 		s.Values["inputs"]++
-		return s, nil
+		return graph.To(s, target), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
