@@ -175,10 +175,27 @@ func validateRetryPolicy(p model.RetryPolicy) error {
 }
 
 // JSONDecode unmarshals a JSON continuation payload into type P.
+// All matching resume inputs are decoded before Limiter admission,
+// ContinuationSpec.Timeout, MaxSteps, and MaxInvocations. For untrusted
+// external payloads, prefer JSONDecodeWithLimit or a custom bounded decoder.
 func JSONDecode[P any](payload []byte) (P, error) {
 	var value P
 	err := json.Unmarshal(payload, &value)
 	return value, err
+}
+
+// JSONDecodeWithLimit returns a JSON decoder that rejects payloads larger than
+// maxBytes before invoking json.Unmarshal. A non-positive maxBytes leaves size
+// unbounded. Hosts accepting untrusted input should also bound batch length and
+// JSON nesting/complexity before calling Resume, Recover, or Advance.
+func JSONDecodeWithLimit[P any](maxBytes int) func([]byte) (P, error) {
+	return func(payload []byte) (P, error) {
+		if maxBytes > 0 && len(payload) > maxBytes {
+			var zero P
+			return zero, fmt.Errorf("json payload size %d exceeds limit %d", len(payload), maxBytes)
+		}
+		return JSONDecode[P](payload)
+	}
 }
 
 // RegisterContinuationSpec registers a typed continuation handler using spec.

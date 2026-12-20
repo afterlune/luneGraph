@@ -33,10 +33,8 @@
   continuations, `Return`, and `ExportMermaid`.
 - Add `ErrConcurrentExecution` with non-blocking concurrent-use protection on
   `Execution` handles (`Advance`, `Checkpoint`, `Pending`).
-- Add `ContinuationSpec`, `RegisterContinuationSpec`, and `JSONDecode` with
-  optional per-attempt `Apply` timeout (`Timeout`).
-- Add `JoinSpec.CanMergeReadOnly` to skip speculative `CanMerge` state cloning
-  for read-only predicates while preserving fresh clones for `Merge`.
+- Add `ContinuationSpec`, `RegisterContinuationSpec`, `JSONDecode`, and
+  `JSONDecodeWithLimit` with optional per-attempt `Apply` timeout (`Timeout`).
 - Add `Options.DrainTimeout` and `ErrDrainTimeout` to detach unresponsive
   callbacks after a deadline (detached workers release `Limiter` permits only
   when their callback returns).

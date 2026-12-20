@@ -227,6 +227,10 @@ type PendingInvocation struct {
 // ResumeInput addresses one specific wait of an invocation. CallID must match
 // the original waiting CallID; never rebind an old payload to a new wait.
 // A continuation decodes Payload before applying it to the invocation's state.
+// All matching inputs in a batch are decoded sequentially before Limiter
+// admission, ContinuationSpec.Timeout, MaxSteps, and MaxInvocations. Hosts
+// accepting untrusted payloads must bound input count, payload size, and
+// decoder complexity/depth.
 type ResumeInput struct {
 	InvocationID string
 	CallID       string

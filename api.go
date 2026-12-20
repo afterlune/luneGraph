@@ -169,7 +169,17 @@ func MountSubgraph[P, C any](parent *Graph[P], name string, child *Graph[C], ada
 }
 
 // JSONDecode unmarshals a JSON continuation payload into type P.
+// All matching resume inputs are decoded before Limiter admission,
+// ContinuationSpec.Timeout, MaxSteps, and MaxInvocations. For untrusted
+// external payloads, prefer JSONDecodeWithLimit or a custom bounded decoder.
 func JSONDecode[P any](payload []byte) (P, error) { return definition.JSONDecode[P](payload) }
+
+// JSONDecodeWithLimit returns a JSON decoder that rejects payloads larger than
+// maxBytes before invoking json.Unmarshal. A non-positive maxBytes leaves size
+// unbounded.
+func JSONDecodeWithLimit[P any](maxBytes int) func([]byte) (P, error) {
+	return definition.JSONDecodeWithLimit[P](maxBytes)
+}
 
 // RegisterContinuationSpec registers a typed continuation handler using spec.
 func RegisterContinuationSpec[S, P any](g *Graph[S], spec ContinuationSpec[S, P]) error {

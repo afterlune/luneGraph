@@ -219,8 +219,12 @@ ResumeInput addresses a specific wait with InvocationID and its original
 waiting CallID. Both are required. An empty/mismatched CallID, duplicate
 invocation, or unknown/non-waiting address returns ErrInvalidResumeInput
 (inspect with errors.Is) and StatusFailed without a terminal Failure.
-Inputs are validated and decoded before any Apply; invalid identities reject
-the batch without applying or committing any input. Decode failure
+Inputs are validated and decoded sequentially before any `Limiter` admission,
+`ContinuationSpec.Timeout`, `MaxSteps`, `MaxInvocations`, or `Apply`; invalid
+identities reject the batch without applying or committing any input. For
+untrusted external payloads, hosts must bound batch length, payload size (for
+example via `JSONDecodeWithLimit[P](maxBytes)`), and JSON nesting/complexity
+before calling `Resume`, `Recover`, or `Advance`. Decode failure
 leaves it unchanged. Inputs then commit one at a time. A later failure or
 interruption preserves the accepted prefix. Resubmit only inputs whose original
 waiting CallID remains pending in the authoritative checkpoint.
@@ -436,9 +440,10 @@ and must be treated read-only.
   bounds each `Apply` attempt after `Limiter` admission using
   `context.WithTimeout`, following the waiting node's `OnError` policy. Outer
   context cancellation continues to report `StatusCancelled`.
-- `JoinSpec.CanMergeReadOnly` skips cloning parent and branch states before
-  calling `CanMerge` when the predicate is strictly read-only. `Merge` still
-  receives freshly cloned parent and joined branch states.
+- `JoinSpec.CanMerge` runs zero-copy on live parent and branch states by
+  default and must be strictly read-only and side-effect-free; perform any
+  state mutation in `Merge`, which always receives freshly cloned parent and
+  joined branch states.
 - `Options.DrainTimeout` bounds how long cancellation or speculative pruning
   waits for in-flight callbacks to exit. When exceeded, unresponsive workers
   are detached and `ErrDrainTimeout` is returned; detached workers still

@@ -176,8 +176,11 @@ ResumeInput identifies a specific wait using InvocationID and its original
 waiting CallID; both fields are required. Empty or mismatched CallIDs, duplicate
 invocations and non-waiting addresses return ErrInvalidResumeInput (check with
 errors.Is) with StatusFailed, without an execution-level Failure or an input
-commit. All inputs decode before any Apply; accepted inputs then commit
-individually. A later error preserves the accepted
+commit. All inputs decode sequentially before any `Limiter` admission, `ContinuationSpec.Timeout`,
+`MaxSteps`, `MaxInvocations`, or `Apply`; accepted inputs then commit
+individually. For untrusted external payloads, bound batch length, payload size
+(for example via `JSONDecodeWithLimit[P](maxBytes)`), and JSON
+nesting/complexity before calling `Resume`, `Recover`, or `Advance`. A later error preserves the accepted
 prefix. Keep input outside the runtime until the application has reconciled its
 original waiting identity against authoritative state.
 
@@ -539,8 +542,9 @@ remains in use; activation-group payloads use the new record shape.
 `ToTargets(state, targets)` for runtime-generated target slices; an empty slice
 is rejected when the transition is applied. `Result.BudgetReason` distinguishes
 step and invocation limits without changing checkpoint format. A JoinSpec must
-choose either `Quorum` or `CanMerge`; the predicate receives cloned state copies
-and must remain fast and side-effect-free. `OperationAdvance` distinguishes a
+choose either `Quorum` or `CanMerge`; the predicate runs zero-copy on live
+state and must be strictly read-only, fast, and side-effect-free (perform state
+mutations in `Merge`, which always receives fresh clones). `OperationAdvance` distinguishes a
 live-handle `Advance` from checkpoint `Resume` in observer events.
 
 ## Format-6 migration

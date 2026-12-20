@@ -404,3 +404,18 @@ func TestValidationRejectsMaxIntAttempt(t *testing.T) {
 		t.Fatalf("group Attempt=MaxInt err = %v, want ErrInvalidCheckpoint", err)
 	}
 }
+
+func TestJSONDecodeWithLimit(t *testing.T) {
+	dec := graph.JSONDecodeWithLimit[int](4)
+	v, err := dec([]byte("1234"))
+	if err != nil || v != 1234 {
+		t.Fatalf("within limit = %d, %v", v, err)
+	}
+	if _, err := dec([]byte("12345")); err == nil {
+		t.Fatal("expected error for oversized payload")
+	}
+	unbounded := graph.JSONDecodeWithLimit[int](0)
+	if v, err := unbounded([]byte("123456")); err != nil || v != 123456 {
+		t.Fatalf("unbounded = %d, %v", v, err)
+	}
+}

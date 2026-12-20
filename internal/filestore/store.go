@@ -1,6 +1,11 @@
 // Package filestore provides a zero-dependency local file-backed graph.Store
 // intended for tests and CLI examples. Applications running in production
 // should implement graph.Store for their own database backend.
+//
+// Each checkpoint file must be accessed through a single physical link:
+// case aliases (on Windows) and symlink aliases are canonicalized, but
+// hard-link aliases are unsupported because atomic temp-file replacement breaks
+// hard links. Cached file state is released when the last open handle closes.
 package filestore
 
 import (
@@ -53,6 +58,8 @@ type persistedInvocation struct {
 }
 
 type pathEntry struct {
+	key  string
+	refs int
 	mu   sync.Mutex
 	data persistedFile
 }
@@ -62,15 +69,34 @@ var (
 	entries   = make(map[string]*pathEntry)
 )
 
-func getPathEntry(absPath string) *pathEntry {
+func acquirePathEntry(key string) *pathEntry {
 	entriesMu.Lock()
 	defer entriesMu.Unlock()
-	e, ok := entries[absPath]
+	e, ok := entries[key]
 	if !ok {
-		e = &pathEntry{}
-		entries[absPath] = e
+		e = &pathEntry{key: key}
+		entries[key] = e
 	}
+	e.refs++
 	return e
+}
+
+func releasePathEntry(e *pathEntry) {
+	if e == nil {
+		return
+	}
+	entriesMu.Lock()
+	e.refs--
+	last := e.refs == 0
+	if last {
+		delete(entries, e.key)
+	}
+	entriesMu.Unlock()
+	if last {
+		e.mu.Lock()
+		e.data = persistedFile{}
+		e.mu.Unlock()
+	}
 }
 
 // Store is a concurrent-safe, local file-backed implementation of graph.Store.
@@ -132,7 +158,10 @@ func canonicalStorePath(path string) (string, string, error) {
 }
 
 // Open opens or creates a local checkpoint file. Its parent directory must
-// already exist. Close the returned Store when it is no longer needed.
+// already exist. Close the returned Store when it is no longer needed so the
+// last handle releases cached file state. Windows case aliases and symlink
+// aliases share one lock and cache; hard-link aliases are unsupported because
+// atomic temp-file replacement breaks hard links.
 func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S]) (*Store[S], error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
@@ -147,7 +176,13 @@ func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S
 	if err != nil {
 		return nil, err
 	}
-	entry := getPathEntry(entryKey)
+	entry := acquirePathEntry(entryKey)
+	ok := false
+	defer func() {
+		if !ok {
+			releasePathEntry(entry)
+		}
+	}()
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	raw, err := os.ReadFile(abs)
@@ -177,34 +212,44 @@ func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S
 		}
 		entry.data = loaded
 	}
+	ok = true
 	return &Store[S]{path: abs, codec: codec, entry: entry}, nil
 }
 
-// Close marks the store handle closed.
+// Close marks the store handle closed and releases the cached file entry when
+// the last open handle for that path closes.
 func (s *Store[S]) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	s.closed = true
+	entry := s.entry
+	s.entry = nil
 	s.mu.Unlock()
+	releasePathEntry(entry)
 	return nil
 }
 
-func (s *Store[S]) check(ctx context.Context) error {
+func (s *Store[S]) check(ctx context.Context) (*pathEntry, error) {
 	if err := checkContext(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if s == nil {
-		return errors.New("store is nil")
+		return nil, errors.New("store is nil")
 	}
 	s.mu.Lock()
 	closed := s.closed
+	entry := s.entry
 	s.mu.Unlock()
-	if closed {
-		return errors.New("store is closed")
+	if closed || entry == nil {
+		return nil, errors.New("store is closed")
 	}
-	return nil
+	return entry, nil
 }
 
 func checkContext(ctx context.Context) error {
@@ -272,7 +317,7 @@ func (s *Store[S]) encodeChange(c graph.Change[S]) (hasFinal bool, final []byte,
 	return hasFinal, final, invs, groups, nil
 }
 
-func (s *Store[S]) persist(next persistedFile) error {
+func (s *Store[S]) persist(entry *pathEntry, next persistedFile) error {
 	encoded, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -280,7 +325,7 @@ func (s *Store[S]) persist(next persistedFile) error {
 	if err := writeFileAtomic(s.path, encoded); err != nil {
 		return err
 	}
-	s.entry.data = next
+	entry.data = next
 	return nil
 }
 
@@ -314,7 +359,8 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error {
-	if err := s.check(ctx); err != nil {
+	entry, err := s.check(ctx)
+	if err != nil {
 		return err
 	}
 	if err := checkpoint.ValidateCheckpointHeader(value); err != nil {
@@ -348,24 +394,25 @@ func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error 
 			run.Groups[g.ID] = g
 		}
 	}
-	s.entry.mu.Lock()
-	defer s.entry.mu.Unlock()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, exists := s.entry.data.Runs[value.RunID]; exists {
+	if _, exists := entry.data.Runs[value.RunID]; exists {
 		return graph.ErrConflict
 	}
 	next := persistedFile{
 		FormatVersion: fileFormatVersion,
-		Runs:          maps.Clone(s.entry.data.Runs),
+		Runs:          maps.Clone(entry.data.Runs),
 	}
 	next.Runs[value.RunID] = run
-	return s.persist(next)
+	return s.persist(entry, next)
 }
 
 func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S]) error {
-	if err := s.check(ctx); err != nil {
+	entry, err := s.check(ctx)
+	if err != nil {
 		return err
 	}
 	if err := checkpoint.ValidateChange(expected, c); err != nil {
@@ -375,12 +422,12 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	if err != nil {
 		return err
 	}
-	s.entry.mu.Lock()
-	defer s.entry.mu.Unlock()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	prev, ok := s.entry.data.Runs[c.Header.RunID]
+	prev, ok := entry.data.Runs[c.Header.RunID]
 	if !ok || prev.Header.Revision != expected {
 		return graph.ErrConflict
 	}
@@ -416,19 +463,20 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	}
 	next := persistedFile{
 		FormatVersion: fileFormatVersion,
-		Runs:          maps.Clone(s.entry.data.Runs),
+		Runs:          maps.Clone(entry.data.Runs),
 	}
 	next.Runs[c.Header.RunID] = run
-	return s.persist(next)
+	return s.persist(entry, next)
 }
 
 func (s *Store[S]) LoadHeader(ctx context.Context, id string) (graph.Header, error) {
-	if err := s.check(ctx); err != nil {
+	entry, err := s.check(ctx)
+	if err != nil {
 		return graph.Header{}, err
 	}
-	s.entry.mu.Lock()
-	run, ok := s.entry.data.Runs[id]
-	s.entry.mu.Unlock()
+	entry.mu.Lock()
+	run, ok := entry.data.Runs[id]
+	entry.mu.Unlock()
 	if !ok {
 		return graph.Header{}, fmt.Errorf("run %q: %w", id, checkpoint.ErrNotFound)
 	}
@@ -436,13 +484,14 @@ func (s *Store[S]) LoadHeader(ctx context.Context, id string) (graph.Header, err
 }
 
 func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], error) {
-	if err := s.check(ctx); err != nil {
+	entry, err := s.check(ctx)
+	if err != nil {
 		return graph.Checkpoint[S]{}, err
 	}
-	s.entry.mu.Lock()
-	run, ok := s.entry.data.Runs[id]
+	entry.mu.Lock()
+	run, ok := entry.data.Runs[id]
 	if !ok {
-		s.entry.mu.Unlock()
+		entry.mu.Unlock()
 		return graph.Checkpoint[S]{}, fmt.Errorf("run %q: %w", id, checkpoint.ErrNotFound)
 	}
 	header := run.Header.Clone()
@@ -458,7 +507,7 @@ func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], er
 		g.Branches = slices.Clone(g.Branches)
 		groups = append(groups, g)
 	}
-	s.entry.mu.Unlock()
+	entry.mu.Unlock()
 
 	cp := graph.Checkpoint[S]{
 		FormatVersion:    header.FormatVersion,
@@ -516,26 +565,27 @@ func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], er
 }
 
 func (s *Store[S]) Delete(ctx context.Context, id string) error {
-	if err := s.check(ctx); err != nil {
+	entry, err := s.check(ctx)
+	if err != nil {
 		return err
 	}
 	if !checkpoint.ValidName(id) {
 		return errors.New("invalid run ID")
 	}
-	s.entry.mu.Lock()
-	defer s.entry.mu.Unlock()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, ok := s.entry.data.Runs[id]; !ok {
+	if _, ok := entry.data.Runs[id]; !ok {
 		return checkpoint.ErrNotFound
 	}
 	next := persistedFile{
 		FormatVersion: fileFormatVersion,
-		Runs:          maps.Clone(s.entry.data.Runs),
+		Runs:          maps.Clone(entry.data.Runs),
 	}
 	delete(next.Runs, id)
-	return s.persist(next)
+	return s.persist(entry, next)
 }
 
 var _ graph.Store[int] = (*Store[int])(nil)
