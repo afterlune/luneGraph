@@ -183,7 +183,22 @@ func TestLimiterWaitCancellationPreservesPosition(t *testing.T) {
 	for _, role := range []string{"node", "join", "apply"} {
 		t.Run(role, func(t *testing.T) {
 			var entered atomic.Bool
-			r := limiterFixture(t, role, func(_ context.Context, _ graph.CallInfo, s int) (int, error) { entered.Store(true); return s, nil })
+			var armed atomic.Bool
+			var clones atomic.Int32
+			var wantClone atomic.Int32
+			ready := make(chan struct{}, 1)
+			r, err := limiterGraph(t, role, func(_ context.Context, _ graph.CallInfo, s int) (int, error) { entered.Store(true); return s, nil }).Compile(graph.Config[int]{
+				DefinitionID: "limiter-wait-cancel-" + role,
+				Clone: func(s int) (int, error) {
+					if armed.Load() && clones.Add(1) == wantClone.Load() {
+						ready <- struct{}{}
+					}
+					return s, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var cp graph.Checkpoint[int]
 			seedCtx := context.Background()
 			if role == "apply" {
@@ -200,14 +215,16 @@ func TestLimiterWaitCancellationPreservesPosition(t *testing.T) {
 				}
 				cp = mustCheckpoint(outExecution)
 			}
+			want := int32(len(cp.Invocations) + 1)
+			if role == "join" {
+				want = int32(len(cp.Invocations))
+			}
+			wantClone.Store(want)
+			clones.Store(0)
+			armed.Store(true)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			log := make(chan struct{}, 1)
-			opts := graph.Options{Limiter: limiter, MaxConcurrency: 8, Observer: graph.ObserverFunc(func(_ context.Context, e graph.Event) {
-				if (e.Operation == graph.OperationStart || e.Operation == graph.OperationResume) && e.Phase == graph.PhaseStarted {
-					log <- struct{}{}
-				}
-			})}
+			opts := graph.Options{Limiter: limiter, MaxConcurrency: 8}
 			done := make(chan struct {
 				execution *graph.Execution[int]
 				out       graph.Result[int]
@@ -230,13 +247,13 @@ func TestLimiterWaitCancellationPreservesPosition(t *testing.T) {
 					err       error
 				}{outExecution, out, err}
 			}()
-			<-log
+			<-ready
 			cancel()
 			got := <-done
 			if !errors.Is(got.err, context.Canceled) || got.out.Status != graph.StatusCancelled || entered.Load() || got.out.Header.Failure != nil {
 				t.Fatalf("waiting result=%+v err=%v entered=%v", got.out, got.err, entered.Load())
 			}
-			if cp.Revision != 0 && (cp.Revision != got.out.Header.Revision || cp.Steps != got.out.Header.Steps || cp.Invocations[0].CallID != mustCheckpoint(got.execution).Invocations[0].CallID) {
+			if cp.Revision != 0 && (got.execution == nil || cp.Revision != got.out.Header.Revision || cp.Steps != got.out.Header.Steps || cp.Invocations[0].CallID != mustCheckpoint(got.execution).Invocations[0].CallID) {
 				t.Fatal("waiting changed position")
 			}
 		})
