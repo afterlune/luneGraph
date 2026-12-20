@@ -14,14 +14,18 @@ import (
 
 type countingStore[S any] struct {
 	graph.Store[S]
-	commits  atomic.Int64
-	failNext atomic.Bool
-	failErr  error
+	commits     atomic.Int64
+	commitDelay time.Duration
+	failNext    atomic.Bool
+	failErr     error
 }
 
 func (s *countingStore[S]) Commit(ctx context.Context, expected uint64, change graph.Change[S]) error {
 	if s.failNext.Swap(false) {
 		return s.failErr
+	}
+	if s.commitDelay > 0 {
+		time.Sleep(s.commitDelay)
 	}
 	s.commits.Add(1)
 	return s.Store.Commit(ctx, expected, change)
@@ -84,7 +88,7 @@ func TestGroupCommitCoalescesFastPathCompletions(t *testing.T) {
 		}
 	})
 
-	store := &countingStore[int]{Store: newMemoryStore(t)}
+	store := &countingStore[int]{Store: newMemoryStore(t), commitDelay: 2 * time.Millisecond}
 	r := intRunner(t, g)
 	_, res, err := r.Start(context.Background(), "batch-ok", 1, store, graph.Options{
 		MaxConcurrency: width,
@@ -217,7 +221,7 @@ func TestGroupCommitConflictRollsBackAndPreservesNonBatchable(t *testing.T) {
 		})
 		edge(t, g, "j", "done")
 
-		store := &countingStore[int]{Store: newMemoryStore(t)}
+		store := &countingStore[int]{Store: newMemoryStore(t), commitDelay: 2 * time.Millisecond}
 		exec, paused, err := intRunner(t, g).Start(context.Background(), "mixed-batch", 0, store, graph.Options{
 			MaxConcurrency: width,
 			MaxCommitBatch: width,

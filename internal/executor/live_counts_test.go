@@ -3,24 +3,31 @@ package executor
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func assertLiveCounts(t *testing.T, l *live[int]) {
 	t.Helper()
 	cp := l.snapshot()
-	ready, waiting := 0, 0
+	ready, waiting, sleeping := 0, 0, 0
 	for _, inv := range cp.Invocations {
-		if inv.Status == InvocationReady {
+		switch inv.Status {
+		case InvocationReady:
 			ready++
-		}
-		if inv.Status == InvocationWaiting {
+		case InvocationWaiting:
 			waiting++
+		case InvocationSleeping:
+			sleeping++
 		}
 	}
-	if ready != l.readyNodes || waiting != l.waitingInvocations {
-		t.Fatalf("counts ready=%d/%d waiting=%d/%d", ready, l.readyNodes, waiting, l.waitingInvocations)
+	if ready != l.readyNodes || waiting != l.waitingInvocations || sleeping != l.sleepingInvocations {
+		t.Fatalf("counts ready=%d/%d waiting=%d/%d sleeping=%d/%d", ready, l.readyNodes, waiting, l.waitingInvocations, sleeping, l.sleepingInvocations)
 	}
+	sleepingGroups := 0
 	for _, g := range cp.Groups {
+		if !g.WakeAt.IsZero() {
+			sleepingGroups++
+		}
 		unresolved, joined := 0, 0
 		for _, branch := range g.Branches {
 			id := branch.InvocationID
@@ -45,6 +52,9 @@ func assertLiveCounts(t *testing.T, l *live[int]) {
 		if !ok || lg.remaining != unresolved || lg.joinedCount != joined {
 			t.Fatalf("group %s remaining=%d/%d joined=%d/%d", g.ID, lg.remaining, unresolved, lg.joinedCount, joined)
 		}
+	}
+	if sleepingGroups != l.sleepingGroups {
+		t.Fatalf("sleepingGroups=%d/%d", sleepingGroups, l.sleepingGroups)
 	}
 }
 
@@ -93,5 +103,61 @@ func TestLiveInstallKeepsCountsAcrossNestedSettlementAndFailure(t *testing.T) {
 	assertLiveCounts(t, l)
 	if l.invocationCount() != 0 || l.nodeQueue.len() != 0 || l.joinQueue.len() != 0 || len(l.groups) != 0 {
 		t.Fatal("terminal position retained active storage")
+	}
+}
+
+func TestLiveSleepingGroupsCounts(t *testing.T) {
+	t1 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	t2 := t1.Add(10 * time.Second)
+	cp := Checkpoint[int]{
+		FormatVersion: CheckpointFormatVersion,
+		RunID:         "sleep-groups",
+		DefinitionID:  "d",
+		Revision:      1,
+		NextID:        10,
+		Invocations: []Invocation[int]{
+			{ID: "i1", Node: "fork", Status: InvocationGroup, ChildGroupID: "g1"},
+			{ID: "i2", Node: "join", Status: InvocationJoined, GroupID: "g1", BranchIndex: 0},
+		},
+		Groups: []ActivationGroup{{
+			ID:       "g1",
+			CallID:   "c3",
+			Source:   "fork",
+			ParentID: "i1",
+			JoinNode: "join",
+			Branches: []ActivationBranch{{InvocationID: "i2", Target: "w"}},
+			WakeAt:   t1,
+		}},
+	}
+	l := newLive(cp, nil)
+	assertLiveCounts(t, l)
+	if !l.hasSleeping() || l.sleepingGroups != 1 || l.nextWakeAt() == nil || !l.nextWakeAt().Equal(t1) {
+		t.Fatalf("init sleeping=%d next=%v", l.sleepingGroups, l.nextWakeAt())
+	}
+
+	// Update WakeAt on existing group.
+	g, _ := l.getGroup("g1")
+	g.WakeAt = t2
+	l.install(Change[int]{Header: l.header.Clone(), UpsertGroups: []ActivationGroup{g}})
+	assertLiveCounts(t, l)
+	if l.sleepingGroups != 1 || !l.nextWakeAt().Equal(t2) {
+		t.Fatalf("update sleeping=%d next=%v", l.sleepingGroups, l.nextWakeAt())
+	}
+
+	// Wake due clears WakeAt and decrements sleepingGroups.
+	l.wakeDue(t2)
+	assertLiveCounts(t, l)
+	if l.hasSleeping() || l.nextWakeAt() != nil {
+		t.Fatalf("after wakeDue sleeping=%d next=%v", l.sleepingGroups, l.nextWakeAt())
+	}
+
+	// Re-arm and delete sleeping group.
+	g.WakeAt = t2
+	l.install(Change[int]{Header: l.header.Clone(), UpsertGroups: []ActivationGroup{g}})
+	assertLiveCounts(t, l)
+	l.install(Change[int]{Header: l.header.Clone(), DeleteGroups: []string{"g1"}})
+	assertLiveCounts(t, l)
+	if l.hasSleeping() || l.sleepingGroups != 0 {
+		t.Fatalf("after delete sleeping=%d", l.sleepingGroups)
 	}
 }

@@ -118,7 +118,9 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 		if err := ctx.Err(); err != nil {
 			return finish(StatusCancelled, err)
 		}
-		l.wakeDue(time.Now().UTC())
+		if l.hasSleeping() {
+			l.wakeDue(time.Now().UTC())
+		}
 		var immediateResult workResult[S]
 		immediate := false
 		blocked := false

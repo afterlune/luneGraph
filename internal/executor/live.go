@@ -41,6 +41,7 @@ type live[S any] struct {
 	readyNodes          int
 	waitingInvocations  int
 	sleepingInvocations int
+	sleepingGroups      int
 }
 
 func newLive[S any](cp Checkpoint[S], runner *Runner[S]) *live[S] {
@@ -263,6 +264,10 @@ func (l *live[S]) hasReadyNode() bool {
 	return l.readyNodes > 0
 }
 
+func (l *live[S]) hasSleeping() bool {
+	return l.sleepingInvocations > 0 || l.sleepingGroups > 0
+}
+
 func (l *live[S]) wakeDue(now time.Time) {
 	if l.sleepingInvocations > 0 {
 		for i := range l.invocations {
@@ -276,19 +281,25 @@ func (l *live[S]) wakeDue(now time.Time) {
 			}
 		}
 	}
-	for i := range l.groups {
-		g := &l.groups[i]
-		if !g.group.WakeAt.IsZero() && !g.group.WakeAt.After(now) {
-			g.group.WakeAt = time.Time{}
-			if l.joinEligible(g) && !g.joinEnqueued {
-				g.joinEnqueued = true
-				l.joinQueue.push(taskRef{id: g.group.ID, slot: i, isJoin: true})
+	if l.sleepingGroups > 0 {
+		for i := range l.groups {
+			g := &l.groups[i]
+			if !g.group.WakeAt.IsZero() && !g.group.WakeAt.After(now) {
+				g.group.WakeAt = time.Time{}
+				l.sleepingGroups--
+				if l.joinEligible(g) && !g.joinEnqueued {
+					g.joinEnqueued = true
+					l.joinQueue.push(taskRef{id: g.group.ID, slot: i, isJoin: true})
+				}
 			}
 		}
 	}
 }
 
 func (l *live[S]) nextWakeAt() *time.Time {
+	if !l.hasSleeping() {
+		return nil
+	}
 	var earliest time.Time
 	consider := func(t time.Time) {
 		if t.IsZero() {
@@ -305,8 +316,10 @@ func (l *live[S]) nextWakeAt() *time.Time {
 			}
 		}
 	}
-	for i := range l.groups {
-		consider(l.groups[i].group.WakeAt)
+	if l.sleepingGroups > 0 {
+		for i := range l.groups {
+			consider(l.groups[i].group.WakeAt)
+		}
 	}
 	if earliest.IsZero() {
 		return nil
@@ -362,9 +375,12 @@ func (l *live[S]) putGroup(g liveGroup[S]) int {
 		g.join = l.runner.join(g.group.JoinNode)
 	}
 	if existing, idx, ok := l.group(g.group.ID, -1); ok {
+		l.sleepingGroups -= b2i(!existing.group.WakeAt.IsZero())
+		l.sleepingGroups += b2i(!g.group.WakeAt.IsZero())
 		*existing = g
 		return idx
 	}
+	l.sleepingGroups += b2i(!g.group.WakeAt.IsZero())
 	idx := len(l.groups)
 	l.groups = append(l.groups, g)
 	if len(l.groups) > 8 {
@@ -381,10 +397,11 @@ func (l *live[S]) putGroup(g liveGroup[S]) int {
 }
 
 func (l *live[S]) deleteGroup(id string) {
-	_, idx, ok := l.group(id, -1)
+	existing, idx, ok := l.group(id, -1)
 	if !ok {
 		return
 	}
+	l.sleepingGroups -= b2i(!existing.group.WakeAt.IsZero())
 	last := len(l.groups) - 1
 	if idx != last {
 		l.groups[idx] = l.groups[last]
@@ -508,6 +525,7 @@ func (l *live[S]) clearActive() {
 	l.readyNodes = 0
 	l.waitingInvocations = 0
 	l.sleepingInvocations = 0
+	l.sleepingGroups = 0
 }
 
 func (l *live[S]) install(c Change[S]) {
