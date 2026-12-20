@@ -24,12 +24,17 @@ func (h Header) Clone() Header {
 // Change atomically updates only listed records. Final and Header are
 // authoritative; a completed Header removes all active records.
 type Change[S any] struct {
-	Header            Header
-	Final             *S
-	UpsertInvocations []Invocation[S]
-	DeleteInvocations []string
-	UpsertGroups      []ActivationGroup
-	DeleteGroups      []string
+	Header Header
+	// ExpectedDefinitionID optionally authorizes an atomic DefinitionID
+	// rebinding (used when persisting Config.Migrate upgrades). When empty,
+	// Commit requires stored DefinitionID == Header.DefinitionID; when
+	// non-empty, Commit requires stored DefinitionID == ExpectedDefinitionID.
+	ExpectedDefinitionID string
+	Final                *S
+	UpsertInvocations    []Invocation[S]
+	DeleteInvocations    []string
+	UpsertGroups         []ActivationGroup
+	DeleteGroups         []string
 }
 
 func (cp Checkpoint[S]) Header() Header {
@@ -74,6 +79,7 @@ func (c Change[S]) Clone(clone Clone[S]) (Change[S], error) {
 		return Change[S]{}, err
 	}
 	out := cp.Change()
+	out.ExpectedDefinitionID = c.ExpectedDefinitionID
 	out.DeleteInvocations = slices.Clone(c.DeleteInvocations)
 	out.DeleteGroups = slices.Clone(c.DeleteGroups)
 	return out, nil
@@ -86,6 +92,9 @@ func ValidateChange[S any](expected uint64, c Change[S]) error {
 	}
 	if err := ValidateCheckpointHeader(c.Checkpoint()); err != nil {
 		return err
+	}
+	if c.ExpectedDefinitionID != "" && !ValidName(c.ExpectedDefinitionID) {
+		return ErrInvalidCheckpoint
 	}
 	if c.Header.Revision != expected+1 {
 		return ErrConflict
@@ -125,14 +134,18 @@ func ValidateChange[S any](expected uint64, c Change[S]) error {
 	return nil
 }
 
-func ValidateAdvance(before Header, after Header) error {
-	if before.RunID != after.RunID || before.DefinitionID != after.DefinitionID || before.Revision+1 != after.Revision {
+func ValidateAdvance[S any](before Header, c Change[S]) error {
+	expectedDef := c.ExpectedDefinitionID
+	if expectedDef == "" {
+		expectedDef = c.Header.DefinitionID
+	}
+	if before.RunID != c.Header.RunID || before.DefinitionID != expectedDef || before.Revision+1 != c.Header.Revision {
 		return ErrConflict
 	}
 	if before.Completed {
 		return ErrRunCompleted
 	}
-	if after.Steps < before.Steps || after.NextID < before.NextID || (before.HadLocalFailures && !after.HadLocalFailures) {
+	if c.Header.Steps < before.Steps || c.Header.NextID < before.NextID || (before.HadLocalFailures && !c.Header.HadLocalFailures) {
 		return ErrInvalidCheckpoint
 	}
 	return nil

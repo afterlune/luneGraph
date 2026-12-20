@@ -83,6 +83,7 @@ func (m adaptedMount[P, C]) flattenInto(prefix, returnTarget string, clone model
 				Run:     adaptNodeFunc(n.spec.Run, m.adapter, clone),
 				OnError: n.spec.OnError,
 				Timeout: n.spec.Timeout,
+				Retry:   n.spec.Retry,
 			},
 			returnTarget: n.returnTarget,
 			mounted:      n.mounted,

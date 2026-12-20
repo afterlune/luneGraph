@@ -155,7 +155,11 @@ func (s *executorTestStore) Commit(ctx context.Context, expected uint64, change 
 		return s.compareErr
 	}
 	current, exists := s.values[next.RunID]
-	if !exists || current.Revision != expected || next.Revision != expected+1 || current.DefinitionID != next.DefinitionID {
+	expectedDef := change.ExpectedDefinitionID
+	if expectedDef == "" {
+		expectedDef = next.DefinitionID
+	}
+	if !exists || current.Revision != expected || next.Revision != expected+1 || current.DefinitionID != expectedDef {
 		return ErrConflict
 	}
 	s.values[next.RunID] = copyCheckpoint(testchange.Apply(current, change))

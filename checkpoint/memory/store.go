@@ -137,7 +137,7 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	if !ok || rec.header.Revision != expected {
 		return graph.ErrConflict
 	}
-	if err := checkpoint.ValidateAdvance(rec.header.Header(), c.Header); err != nil {
+	if err := checkpoint.ValidateAdvance(rec.header.Header(), c); err != nil {
 		return err
 	}
 	rec.header = owned.Checkpoint()

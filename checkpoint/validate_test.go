@@ -42,18 +42,34 @@ func TestValidationHelpers(t *testing.T) {
 
 	before := validCP.Header()
 	after := next.Header()
-	if err := checkpoint.ValidateAdvance(before, after); err != nil {
+	if err := checkpoint.ValidateAdvance(before, next.Change()); err != nil {
 		t.Fatalf("ValidateAdvance(valid) = %v", err)
+	}
+	rebind := next.Change()
+	rebind.Header.DefinitionID = "def-2"
+	rebind.ExpectedDefinitionID = "def-1"
+	if err := checkpoint.ValidateAdvance(before, rebind); err != nil {
+		t.Fatalf("ValidateAdvance(rebind) = %v", err)
+	}
+	rebindMismatch := rebind
+	rebindMismatch.ExpectedDefinitionID = "def-wrong"
+	if err := checkpoint.ValidateAdvance(before, rebindMismatch); !errors.Is(err, graph.ErrConflict) {
+		t.Fatalf("ValidateAdvance(rebind mismatch) = %v", err)
+	}
+	rebindInvalid := rebind
+	rebindInvalid.ExpectedDefinitionID = " bad "
+	if err := checkpoint.ValidateChange(1, rebindInvalid); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+		t.Fatalf("ValidateChange(invalid ExpectedDefinitionID) = %v", err)
 	}
 	done := before
 	done.Completed = true
-	if err := checkpoint.ValidateAdvance(done, after); !errors.Is(err, graph.ErrRunCompleted) {
+	if err := checkpoint.ValidateAdvance(done, next.Change()); !errors.Is(err, graph.ErrRunCompleted) {
 		t.Fatalf("ValidateAdvance(completed) = %v", err)
 	}
 	badStep := after
 	badStep.Steps = 0
 	before.Steps = 1
-	if err := checkpoint.ValidateAdvance(before, badStep); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+	if err := checkpoint.ValidateAdvance(before, graph.Change[int]{Header: badStep}); !errors.Is(err, graph.ErrInvalidCheckpoint) {
 		t.Fatalf("ValidateAdvance(steps) = %v", err)
 	}
 }

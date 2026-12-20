@@ -64,13 +64,9 @@ func (r *Runner[S]) Recover(ctx context.Context, runID string, inputs []ResumeIn
 		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
 		return nil, result, errors.Join(invalidCheckpoint("loaded run ID does not match requested run"), resultErr)
 	}
-	checkpoint, err = r.migrateCheckpoint(checkpoint)
+	checkpoint, err = r.migrateAndPersist(ctx, checkpoint, activeStore)
 	if err != nil {
-		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
-		return nil, result, errors.Join(err, resultErr)
-	}
-	if err = r.validateCheckpoint(checkpoint); err != nil {
-		result, resultErr := r.resultFromCheckpoint(checkpoint, StatusFailed)
+		result, resultErr := r.resultFromCheckpoint(checkpoint, errorStatus(err))
 		return nil, result, errors.Join(err, resultErr)
 	}
 	execution = &Execution[S]{runner: r, store: store}

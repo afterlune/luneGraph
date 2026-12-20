@@ -207,10 +207,10 @@ func (s *fileStore[S]) Commit(ctx context.Context, expected uint64, c graph.Chan
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev, ok := s.data.Runs[c.Header.RunID]
-	if !ok || prev.Header.DefinitionID != c.Header.DefinitionID || prev.Header.Revision != expected {
+	if !ok || prev.Header.Revision != expected {
 		return graph.ErrConflict
 	}
-	if err := checkpoint.ValidateAdvance(prev.Header, c.Header); err != nil {
+	if err := checkpoint.ValidateAdvance(prev.Header, c); err != nil {
 		return err
 	}
 	run := storedRun{Header: c.Header.Clone(), HasFinal: hasFinal, Final: final}

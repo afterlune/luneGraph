@@ -16,9 +16,11 @@ func ValidateChange[S any](expected uint64, c graph.Change[S]) error {
 	return model.ValidateChange(expected, c)
 }
 
-// ValidateAdvance checks that after is a valid single-revision advance from before.
-func ValidateAdvance(before, after graph.Header) error {
-	return model.ValidateAdvance(before, after)
+// ValidateAdvance checks that c is a valid single-revision advance from before.
+// When c.ExpectedDefinitionID is set, it authorizes an atomic DefinitionID
+// rebinding from that prior DefinitionID.
+func ValidateAdvance[S any](before graph.Header, c graph.Change[S]) error {
+	return model.ValidateAdvance(before, c)
 }
 
 // ValidName reports whether name is non-empty and has no surrounding whitespace.

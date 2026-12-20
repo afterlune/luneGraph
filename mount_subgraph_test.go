@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	graph "github.com/afterlune/luneGraph"
 	"github.com/afterlune/luneGraph/checkpoint"
@@ -426,4 +427,135 @@ func TestMountSubgraphNestedAndValidationAndErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMountSubgraphPreservesNodeRetryPolicy(t *testing.T) {
+	ctx := context.Background()
+	transient := errors.New("boom")
+
+	t.Run("single_mount", func(t *testing.T) {
+		var attempts []int
+		child := graph.New[mountChildState]("entry")
+		if err := child.AddNode(graph.NodeSpec[mountChildState]{
+			Name:    "entry",
+			OnError: graph.FailExecution,
+			Retry:   graph.RetryPolicy{MaxAttempts: 2, Initial: 5 * time.Millisecond},
+			Run: func(_ context.Context, call graph.CallInfo, c mountChildState) (graph.Transition[mountChildState], error) {
+				attempts = append(attempts, call.Attempt)
+				if call.Attempt == 1 {
+					return graph.Transition[mountChildState]{}, transient
+				}
+				c.Value += 7
+				return graph.Return(c), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		parent := graph.New[mountParentState]("m")
+		if err := graph.MountSubgraph(parent, "m", child, graph.SubgraphAdapter[mountParentState, mountChildState]{
+			Extract: func(p mountParentState) (mountChildState, error) { return mountChildState{Value: p.Score}, nil },
+			Inject: func(p mountParentState, c mountChildState) (mountParentState, error) {
+				p.Score = c.Value
+				return p, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := parent.AddNode(graph.NodeSpec[mountParentState]{
+			Name: "done",
+			Run: func(_ context.Context, _ graph.CallInfo, p mountParentState) (graph.Transition[mountParentState], error) {
+				return graph.EndExecution(p), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := parent.AddEdge("m", "done"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := parent.Compile(graph.Config[mountParentState]{DefinitionID: "mount-retry-1", Clone: cloneMountParent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, res, err := r.Start(ctx, "run", mountParentState{Score: 3}, nil, graph.Options{WaitForTimers: true})
+		if err != nil || res.Status != graph.StatusCompleted || res.Final == nil || res.Final.Score != 10 {
+			t.Fatalf("single mount retry = %+v, %v", res, err)
+		}
+		if len(attempts) != 2 || attempts[0] != 1 || attempts[1] != 2 {
+			t.Fatalf("attempts = %v, want [1 2]", attempts)
+		}
+	})
+
+	t.Run("nested_mount", func(t *testing.T) {
+		var attempts []int
+		gc := graph.New[mountGrandchildState]("gc")
+		if err := gc.AddNode(graph.NodeSpec[mountGrandchildState]{
+			Name:    "gc",
+			OnError: graph.FailExecution,
+			Retry:   graph.RetryPolicy{MaxAttempts: 2, Initial: 5 * time.Millisecond},
+			Run: func(_ context.Context, call graph.CallInfo, g mountGrandchildState) (graph.Transition[mountGrandchildState], error) {
+				attempts = append(attempts, call.Attempt)
+				if call.Attempt == 1 {
+					return graph.Transition[mountGrandchildState]{}, transient
+				}
+				return graph.Return(mountGrandchildState{Text: g.Text + "!"}), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		mid := graph.New[mountChildState]("inner")
+		if err := graph.MountSubgraph(mid, "inner", gc, graph.SubgraphAdapter[mountChildState, mountGrandchildState]{
+			Extract: func(c mountChildState) (mountGrandchildState, error) { return mountGrandchildState{Text: "ok"}, nil },
+			Inject: func(c mountChildState, g mountGrandchildState) (mountChildState, error) {
+				if g.Text == "ok!" {
+					c.Value += 5
+				}
+				return c, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mid.AddNode(graph.NodeSpec[mountChildState]{
+			Name: "mid_done",
+			Run: func(_ context.Context, _ graph.CallInfo, c mountChildState) (graph.Transition[mountChildState], error) {
+				return graph.Return(c), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mid.AddEdge("inner", "mid_done"); err != nil {
+			t.Fatal(err)
+		}
+		root := graph.New[mountParentState]("outer")
+		if err := graph.MountSubgraph(root, "outer", mid, graph.SubgraphAdapter[mountParentState, mountChildState]{
+			Extract: func(p mountParentState) (mountChildState, error) { return mountChildState{Value: p.Score}, nil },
+			Inject: func(p mountParentState, c mountChildState) (mountParentState, error) {
+				p.Score = c.Value
+				return p, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.AddNode(graph.NodeSpec[mountParentState]{
+			Name: "done",
+			Run: func(_ context.Context, _ graph.CallInfo, p mountParentState) (graph.Transition[mountParentState], error) {
+				return graph.EndExecution(p), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.AddEdge("outer", "done"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := root.Compile(graph.Config[mountParentState]{DefinitionID: "mount-retry-2", Clone: cloneMountParent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, res, err := r.Start(ctx, "run", mountParentState{Score: 1}, nil, graph.Options{WaitForTimers: true})
+		if err != nil || res.Status != graph.StatusCompleted || res.Final == nil || res.Final.Score != 6 {
+			t.Fatalf("nested mount retry = %+v, %v", res, err)
+		}
+		if len(attempts) != 2 || attempts[0] != 1 || attempts[1] != 2 {
+			t.Fatalf("nested attempts = %v, want [1 2]", attempts)
+		}
+	})
 }

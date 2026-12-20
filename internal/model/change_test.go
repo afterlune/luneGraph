@@ -62,18 +62,27 @@ func TestChangeValidationAndOwnership(t *testing.T) {
 	before := Header{RunID: "r", DefinitionID: "m", Revision: 1, Steps: 2, NextID: 5, HadLocalFailures: true}
 	after := before
 	after.Revision++
-	if err := ValidateAdvance(before, after); err != nil {
+	if err := ValidateAdvance(before, Change[int]{Header: after}); err != nil {
 		t.Fatal(err)
+	}
+	rebind := Change[int]{Header: after, ExpectedDefinitionID: "m"}
+	rebind.Header.DefinitionID = "m-v2"
+	if err := ValidateAdvance(before, rebind); err != nil {
+		t.Fatalf("rebind = %v", err)
 	}
 	for _, mutate := range []func(*Header){func(h *Header) { h.RunID = "other" }, func(h *Header) { h.Revision++ }, func(h *Header) { h.DefinitionID = "other" }, func(h *Header) { h.Steps = 1 }, func(h *Header) { h.NextID = 1 }, func(h *Header) { h.HadLocalFailures = false }} {
 		bad := after
 		mutate(&bad)
-		if ValidateAdvance(before, bad) == nil {
+		if ValidateAdvance(before, Change[int]{Header: bad}) == nil {
 			t.Fatal(bad)
 		}
 	}
+	rebind.ExpectedDefinitionID = "wrong"
+	if !errors.Is(ValidateAdvance(before, rebind), ErrConflict) {
+		t.Fatal("rebind mismatch accepted")
+	}
 	before.Completed = true
-	if !errors.Is(ValidateAdvance(before, after), ErrRunCompleted) {
+	if !errors.Is(ValidateAdvance(before, Change[int]{Header: after}), ErrRunCompleted) {
 		t.Fatal("terminal advance accepted")
 	}
 	if !reflect.DeepEqual(owned.Checkpoint().Header(), owned.Header) {

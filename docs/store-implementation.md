@@ -26,8 +26,12 @@ same validation rules as `checkpoint/memory` without importing `internal/`.
 1. Validate context, header identity/version, expected+1 revision and change shape.
 2. Establish independent copies of changed states, Failure, routes, child lists
    and deletion IDs. Never call user Clone while holding a Store-wide lock.
-3. In a transaction/critical section, compare the current revision and definition ID.
-   A stale/missing run returns ErrConflict without modifying any record.
+3. In a transaction/critical section, compare the current revision and
+   `DefinitionID` (matching `c.ExpectedDefinitionID` when non-empty to authorize
+   an atomic migration rebind, otherwise `c.Header.DefinitionID`). A
+   stale/missing run or mismatched `DefinitionID` returns `ErrConflict` without
+   modifying any record. Custom stores can delegate this check to
+   `checkpoint.ValidateAdvance(before, c)`.
 4. Reject terminal runs with ErrRunCompleted; reject decreasing Steps/NextID or
    clearing HadLocalFailures. Apply the authoritative Header and Final, listed
    upserts and deletions. Terminal changes remove all invocation/group records.

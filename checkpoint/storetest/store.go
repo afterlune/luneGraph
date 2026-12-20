@@ -90,9 +90,44 @@ func Run(t *testing.T, open func(*testing.T) graph.Store[State]) {
 		if err := store.Commit(ctx, 1, (next).Change()); !errors.Is(err, graph.ErrConflict) {
 			t.Fatalf("wrong machine = %v", err)
 		}
+		badRebind := next.Change()
+		badRebind.ExpectedDefinitionID = "wrong-expected"
+		if err := store.Commit(ctx, 1, badRebind); !errors.Is(err, graph.ErrConflict) {
+			t.Fatalf("wrong expected definition ID = %v", err)
+		}
+		invalidRebind := next.Change()
+		invalidRebind.ExpectedDefinitionID = " bad "
+		if err := store.Commit(ctx, 1, invalidRebind); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+			t.Fatalf("invalid expected definition ID = %v", err)
+		}
 		stored, err := store.Load(ctx, "run")
 		if err != nil || stored.Revision != 1 || stored.Steps != 0 {
 			t.Fatalf("conflict changed checkpoint = %+v, %v", stored, err)
+		}
+	})
+
+	t.Run("migration rebind", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		initial := fixture()
+		if err := store.Create(ctx, initial); err != nil {
+			t.Fatal(err)
+		}
+		next := fixture()
+		next.Revision = 2
+		next.DefinitionID = "machine-v2"
+		c := next.Change()
+		c.ExpectedDefinitionID = initial.DefinitionID
+		if err := store.Commit(ctx, 1, c); err != nil {
+			t.Fatalf("migration rebind commit = %v", err)
+		}
+		stored, err := store.Load(ctx, "run")
+		if err != nil || stored.Revision != 2 || stored.DefinitionID != "machine-v2" {
+			t.Fatalf("after rebind = %+v, %v", stored, err)
+		}
+		header, err := store.LoadHeader(ctx, "run")
+		if err != nil || header.Revision != 2 || header.DefinitionID != "machine-v2" {
+			t.Fatalf("after rebind header = %+v, %v", header, err)
 		}
 	})
 

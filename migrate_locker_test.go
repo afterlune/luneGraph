@@ -3,12 +3,15 @@ package graph_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	graph "github.com/afterlune/luneGraph"
+	"github.com/afterlune/luneGraph/checkpoint"
+	"github.com/afterlune/luneGraph/internal/filestore"
 )
 
 func TestConfigMigrateUpgradesCheckpoints(t *testing.T) {
@@ -285,4 +288,226 @@ func TestOptionsLockerSerializationAndErrors(t *testing.T) {
 			t.Fatal("locker release received canceled context")
 		}
 	})
+}
+
+func TestConfigMigrateCrossDefinitionIDPersistsAtomically(t *testing.T) {
+	ctx := context.Background()
+	var commits atomic.Int64
+	migrate := func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+		if cp.DefinitionID == "v1" {
+			cp.DefinitionID = "v2"
+			// Rename legacy node and drop obsolete invocation i9 atomically.
+			kept := cp.Invocations[:0]
+			for _, inv := range cp.Invocations {
+				if inv.ID == "i9" {
+					continue
+				}
+				if inv.Node == "legacy" {
+					inv.Node = "work"
+					inv.State += 10
+				}
+				kept = append(kept, inv)
+			}
+			cp.Invocations = kept
+		}
+		return cp, nil
+	}
+	g := graph.New[int]("work")
+	node(t, g, "work", func(_ context.Context, _ graph.CallInfo, s int) (graph.Transition[int], error) {
+		return graph.EndExecution(s + 1), nil
+	})
+	r, err := g.Compile(graph.Config[int]{
+		DefinitionID: "v2",
+		Clone:        graph.ValueClone[int],
+		Migrate:      migrate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedV1 := func(runID string) graph.Checkpoint[int] {
+		return graph.Checkpoint[int]{
+			FormatVersion: graph.CheckpointFormatVersion,
+			RunID:         runID,
+			DefinitionID:  "v1",
+			Revision:      1,
+			NextID:        10,
+			Invocations: []graph.Invocation[int]{
+				{ID: "i1", CallID: "c2", Node: "legacy", State: 5, Status: graph.InvocationReady},
+				{ID: "i9", CallID: "c8", Node: "legacy", State: 99, Status: graph.InvocationReady},
+			},
+		}
+	}
+
+	for _, backend := range []string{"memory", "file"} {
+		for _, op := range []string{"recover", "resume"} {
+			t.Run(backend+"/"+op, func(t *testing.T) {
+				commits.Store(0)
+				var base graph.Store[int]
+				if backend == "memory" {
+					base = newMemoryStore(t)
+				} else {
+					fs, err := filestore.Open(ctx, filepath.Join(t.TempDir(), "runs.json"), checkpoint.JSON[int]{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer fs.Close()
+					base = fs
+				}
+				runID := backend + "-" + op
+				v1 := seedV1(runID)
+				if err := base.Create(ctx, v1); err != nil {
+					t.Fatal(err)
+				}
+				store := &rebindCountingStore{Store: base, commits: &commits}
+				var res graph.Result[int]
+				if op == "recover" {
+					_, res, err = r.Recover(ctx, runID, nil, store, graph.Options{})
+				} else {
+					_, res, err = r.Resume(ctx, v1, nil, store, graph.Options{})
+				}
+				if err != nil || res.Status != graph.StatusCompleted || res.Final == nil || *res.Final != 16 {
+					t.Fatalf("cross-def %s/%s = %+v, err=%v", backend, op, res, err)
+				}
+				if res.Header.DefinitionID != "v2" || res.Header.Revision != 3 || commits.Load() != 2 {
+					t.Fatalf("expected rev=3 (1 migrate + 1 complete) commits=2, got def=%q rev=%d commits=%d", res.Header.DefinitionID, res.Header.Revision, commits.Load())
+				}
+				// Re-recovering the completed v2 run must not trigger a migration commit.
+				commits.Store(0)
+				_, again, err := r.Recover(ctx, runID, nil, store, graph.Options{})
+				if err != nil || again.Status != graph.StatusCompleted || again.Header.DefinitionID != "v2" || commits.Load() != 0 {
+					t.Fatalf("re-recover = %+v, commits=%d, err=%v", again, commits.Load(), err)
+				}
+			})
+		}
+	}
+
+	t.Run("conflict_aborts_without_callbacks", func(t *testing.T) {
+		base := newMemoryStore(t)
+		v1 := seedV1("mig-conflict")
+		if err := base.Create(ctx, v1); err != nil {
+			t.Fatal(err)
+		}
+		store := &countingStore[int]{Store: base, failErr: graph.ErrConflict}
+		store.failNext.Store(true)
+		if _, _, err := r.Recover(ctx, "mig-conflict", nil, store, graph.Options{}); !errors.Is(err, graph.ErrConflict) {
+			t.Fatalf("expected ErrConflict on migration commit, got %v", err)
+		}
+	})
+
+	t.Run("rejects_run_id_or_revision_mutation", func(t *testing.T) {
+		store := newMemoryStore(t)
+		v1 := seedV1("mig-bad")
+		if err := store.Create(ctx, v1); err != nil {
+			t.Fatal(err)
+		}
+		rBadRun, err := g.Compile(graph.Config[int]{
+			DefinitionID: "v2",
+			Clone:        graph.ValueClone[int],
+			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+				cp.RunID = "different"
+				return cp, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := rBadRun.Recover(ctx, "mig-bad", nil, store, graph.Options{}); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+			t.Fatalf("bad RunID migration = %v", err)
+		}
+		rBadRev, err := g.Compile(graph.Config[int]{
+			DefinitionID: "v2",
+			Clone:        graph.ValueClone[int],
+			Migrate: func(cp graph.Checkpoint[int]) (graph.Checkpoint[int], error) {
+				cp.Revision++
+				return cp, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := rBadRev.Recover(ctx, "mig-bad", nil, store, graph.Options{}); !errors.Is(err, graph.ErrInvalidCheckpoint) {
+			t.Fatalf("bad Revision migration = %v", err)
+		}
+	})
+}
+
+type rebindCountingStore struct {
+	graph.Store[int]
+	commits *atomic.Int64
+}
+
+func (s *rebindCountingStore) Commit(ctx context.Context, expected uint64, c graph.Change[int]) error {
+	s.commits.Add(1)
+	return s.Store.Commit(ctx, expected, c)
+}
+
+func TestConfigMigrateDoesNotMutateCallerCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	type state struct{ M map[string]int }
+	clone := func(s state) (state, error) {
+		out := make(map[string]int, len(s.M))
+		for k, v := range s.M {
+			out[k] = v
+		}
+		return state{M: out}, nil
+	}
+	mutateInPlace := func(fail bool) func(graph.Checkpoint[state]) (graph.Checkpoint[state], error) {
+		return func(cp graph.Checkpoint[state]) (graph.Checkpoint[state], error) {
+			cp.Invocations[0].Node = "work"
+			cp.Invocations[0].State.M["k"] = 999
+			if fail {
+				return cp, errors.New("migrate failed")
+			}
+			return cp, nil
+		}
+	}
+	makeSrc := func(runID string) graph.Checkpoint[state] {
+		return graph.Checkpoint[state]{
+			FormatVersion: graph.CheckpointFormatVersion,
+			RunID:         runID,
+			DefinitionID:  "immut-v1",
+			Revision:      1,
+			NextID:        3,
+			Invocations: []graph.Invocation[state]{
+				{ID: "i1", CallID: "c2", Node: "legacy", State: state{M: map[string]int{"k": 1}}, Status: graph.InvocationReady},
+			},
+		}
+	}
+	build := func(fail bool) *graph.Runner[state] {
+		g := graph.New[state]("work")
+		if err := g.AddNode(graph.NodeSpec[state]{
+			Name: "work",
+			Run: func(_ context.Context, _ graph.CallInfo, s state) (graph.Transition[state], error) {
+				return graph.EndExecution(s), nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := g.Compile(graph.Config[state]{DefinitionID: "immut-v1", Clone: clone, Migrate: mutateInPlace(fail)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	for _, fail := range []bool{false, true} {
+		r := build(fail)
+		srcFork := makeSrc("fork-src")
+		_, err := r.Fork(ctx, "fork-dst", srcFork, nil)
+		if (err != nil) != fail {
+			t.Fatalf("fork fail=%v err=%v", fail, err)
+		}
+		if srcFork.Invocations[0].Node != "legacy" || srcFork.Invocations[0].State.M["k"] != 1 {
+			t.Fatalf("fork mutated caller checkpoint (fail=%v): %+v", fail, srcFork.Invocations[0])
+		}
+
+		srcResume := makeSrc("resume-src")
+		_, _, err = r.Resume(ctx, srcResume, nil, nil, graph.Options{})
+		if (err != nil) != fail {
+			t.Fatalf("resume fail=%v err=%v", fail, err)
+		}
+		if srcResume.Invocations[0].Node != "legacy" || srcResume.Invocations[0].State.M["k"] != 1 {
+			t.Fatalf("resume mutated caller checkpoint (fail=%v): %+v", fail, srcResume.Invocations[0])
+		}
+	}
 }
