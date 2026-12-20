@@ -105,6 +105,7 @@ type Store[S any] struct {
 	codec  checkpoint.StateCodec[S]
 	entry  *pathEntry
 	mu     sync.Mutex
+	wg     sync.WaitGroup
 	closed bool
 }
 
@@ -216,26 +217,27 @@ func Open[S any](ctx context.Context, path string, codec checkpoint.StateCodec[S
 	return &Store[S]{path: abs, codec: codec, entry: entry}, nil
 }
 
-// Close marks the store handle closed and releases the cached file entry when
-// the last open handle for that path closes.
+// Close marks the store handle closed, waits for all in-flight operations on
+// this handle to complete, and releases the cached file entry when the last
+// open handle for that path closes.
 func (s *Store[S]) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
+	wasClosed := s.closed
 	s.closed = true
 	entry := s.entry
 	s.entry = nil
 	s.mu.Unlock()
-	releasePathEntry(entry)
+	s.wg.Wait()
+	if !wasClosed {
+		releasePathEntry(entry)
+	}
 	return nil
 }
 
-func (s *Store[S]) check(ctx context.Context) (*pathEntry, error) {
+func (s *Store[S]) beginOp(ctx context.Context) (*pathEntry, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -243,13 +245,25 @@ func (s *Store[S]) check(ctx context.Context) (*pathEntry, error) {
 		return nil, errors.New("store is nil")
 	}
 	s.mu.Lock()
-	closed := s.closed
-	entry := s.entry
-	s.mu.Unlock()
-	if closed || entry == nil {
+	if s.closed || s.entry == nil {
+		s.mu.Unlock()
 		return nil, errors.New("store is closed")
 	}
+	entry := s.entry
+	s.wg.Add(1)
+	s.mu.Unlock()
 	return entry, nil
+}
+
+func (s *Store[S]) endOp() {
+	s.wg.Done()
+}
+
+func (s *Store[S]) isClosed() bool {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	return closed
 }
 
 func checkContext(ctx context.Context) error {
@@ -359,10 +373,11 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error {
-	entry, err := s.check(ctx)
+	entry, err := s.beginOp(ctx)
 	if err != nil {
 		return err
 	}
+	defer s.endOp()
 	if err := checkpoint.ValidateCheckpointHeader(value); err != nil {
 		return err
 	}
@@ -396,6 +411,9 @@ func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error 
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if s.isClosed() {
+		return errors.New("store is closed")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -411,10 +429,11 @@ func (s *Store[S]) Create(ctx context.Context, value graph.Checkpoint[S]) error 
 }
 
 func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S]) error {
-	entry, err := s.check(ctx)
+	entry, err := s.beginOp(ctx)
 	if err != nil {
 		return err
 	}
+	defer s.endOp()
 	if err := checkpoint.ValidateChange(expected, c); err != nil {
 		return err
 	}
@@ -424,6 +443,9 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if s.isClosed() {
+		return errors.New("store is closed")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -470,11 +492,16 @@ func (s *Store[S]) Commit(ctx context.Context, expected uint64, c graph.Change[S
 }
 
 func (s *Store[S]) LoadHeader(ctx context.Context, id string) (graph.Header, error) {
-	entry, err := s.check(ctx)
+	entry, err := s.beginOp(ctx)
 	if err != nil {
 		return graph.Header{}, err
 	}
+	defer s.endOp()
 	entry.mu.Lock()
+	if s.isClosed() {
+		entry.mu.Unlock()
+		return graph.Header{}, errors.New("store is closed")
+	}
 	run, ok := entry.data.Runs[id]
 	entry.mu.Unlock()
 	if !ok {
@@ -484,11 +511,16 @@ func (s *Store[S]) LoadHeader(ctx context.Context, id string) (graph.Header, err
 }
 
 func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], error) {
-	entry, err := s.check(ctx)
+	entry, err := s.beginOp(ctx)
 	if err != nil {
 		return graph.Checkpoint[S]{}, err
 	}
+	defer s.endOp()
 	entry.mu.Lock()
+	if s.isClosed() {
+		entry.mu.Unlock()
+		return graph.Checkpoint[S]{}, errors.New("store is closed")
+	}
 	run, ok := entry.data.Runs[id]
 	if !ok {
 		entry.mu.Unlock()
@@ -565,15 +597,19 @@ func (s *Store[S]) Load(ctx context.Context, id string) (graph.Checkpoint[S], er
 }
 
 func (s *Store[S]) Delete(ctx context.Context, id string) error {
-	entry, err := s.check(ctx)
+	entry, err := s.beginOp(ctx)
 	if err != nil {
 		return err
 	}
+	defer s.endOp()
 	if !checkpoint.ValidName(id) {
 		return errors.New("invalid run ID")
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if s.isClosed() {
+		return errors.New("store is closed")
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
