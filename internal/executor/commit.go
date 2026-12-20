@@ -658,6 +658,195 @@ func commitToStore[S any](ctx context.Context, store Store[S], expectedRevision 
 	return err
 }
 
+type batchPlan[S any] struct {
+	ref          taskRef
+	callID       string
+	invSlot      int
+	invID        string
+	groupID      string
+	branchIndex  int
+	clearTimeout bool
+	needsCallID  bool
+	updatedInv   Invocation[S]
+}
+
+// planFastBatch returns a batchable single-invocation fast-path plan. It only
+// accepts transitions that cannot complete the run or delete a group so any
+// number of distinct invocations can be coalesced safely into one Change.
+func (r *Runner[S]) planFastBatch(l *live[S], out workResult[S]) (batchPlan[S], bool) {
+	if out.ref.isJoin || out.err != nil || isCallbackInterruption(out.err) {
+		return batchPlan[S]{}, false
+	}
+	inv, slot, ok := l.invocation(out.ref.id, out.ref.slot)
+	if !ok {
+		return batchPlan[S]{}, false
+	}
+	var lg *liveGroup[S]
+	if inv.GroupID != "" {
+		var gOk bool
+		lg, _, gOk = l.group(inv.GroupID, -1)
+		if !gOk || inv.BranchIndex < 0 || inv.BranchIndex >= len(lg.group.Branches) || lg.group.Branches[inv.BranchIndex].InvocationID != inv.ID {
+			return batchPlan[S]{}, false
+		}
+	}
+	source := inv.Node
+	n := out.node
+	if n == nil || n.Spec.Name != source {
+		n = r.node(source)
+	}
+	tr := model.ReadTransition(out.transition)
+	plan := batchPlan[S]{
+		ref:          out.ref,
+		callID:       out.callID,
+		invSlot:      slot,
+		invID:        inv.ID,
+		groupID:      inv.GroupID,
+		branchIndex:  inv.BranchIndex,
+		clearTimeout: lg != nil && lg.group.Branches[inv.BranchIndex].EntryTimeout != 0,
+		updatedInv:   *inv,
+	}
+	plan.updatedInv.State = tr.State
+	plan.updatedInv.Continuation = ""
+	plan.updatedInv.WakeAt = time.Time{}
+	plan.updatedInv.Attempt = 0
+	switch tr.Action {
+	case ActionCompleteBranch:
+		if lg == nil || lg.group.JoinNode == "" {
+			return batchPlan[S]{}, false
+		}
+		plan.updatedInv.Status = InvocationJoined
+		plan.updatedInv.CallID = ""
+		plan.updatedInv.Node = lg.group.JoinNode
+		return plan, true
+	case ActionEndBranch:
+		if lg == nil {
+			return batchPlan[S]{}, false
+		}
+		plan.updatedInv.Status = InvocationEnded
+		plan.updatedInv.CallID = ""
+		return plan, true
+	case ActionContinue:
+		if len(tr.Targets) > 0 {
+			return batchPlan[S]{}, false
+		}
+		edge, err := r.resolveEdge(n, source, tr.Target)
+		if err != nil {
+			return batchPlan[S]{}, false
+		}
+		if edge.Join != nil {
+			if lg == nil || lg.group.JoinNode != edge.Target {
+				return batchPlan[S]{}, false
+			}
+			plan.updatedInv.Status = InvocationJoined
+			plan.updatedInv.CallID = ""
+			plan.updatedInv.Node = edge.Target
+			return plan, true
+		}
+		plan.updatedInv.Status = InvocationReady
+		plan.updatedInv.Node = edge.Target
+		plan.needsCallID = true
+		return plan, true
+	default:
+		return batchPlan[S]{}, false
+	}
+}
+
+func (r *Runner[S]) commitFastBatch(ctx context.Context, l *live[S], plans []batchPlan[S], cursor uint64, store Store[S], obs *observation.Session, prepared map[string]workerTask[S]) error {
+	nextID := l.header.NextID
+	upserts := make([]Invocation[S], len(plans))
+	var updatedGroups []ActivationGroup
+	for i := range plans {
+		p := &plans[i]
+		u := p.updatedInv
+		if p.needsCallID {
+			u.CallID = model.AllocID(&nextID, "c")
+		}
+		upserts[i] = u
+		if p.clearTimeout {
+			idx := -1
+			for j := range updatedGroups {
+				if updatedGroups[j].ID == p.groupID {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 {
+				if lg, _, ok := l.group(p.groupID, -1); ok {
+					g := lg.group
+					g.Branches = slices.Clone(lg.group.Branches)
+					idx = len(updatedGroups)
+					updatedGroups = append(updatedGroups, g)
+				}
+			}
+			if idx >= 0 {
+				updatedGroups[idx].Branches[p.branchIndex].EntryTimeout = 0
+			}
+		}
+	}
+	if store != nil {
+		h := l.header.Clone()
+		h.Revision = l.header.Revision + 1
+		h.Steps = l.header.Steps + uint64(len(plans))
+		h.NextID = nextID
+		h.ScheduleCursor = cursor
+		c := Change[S]{
+			Header:            h,
+			UpsertInvocations: upserts,
+			UpsertGroups:      updatedGroups,
+		}
+		if err := commitToStore(ctx, store, l.header.Revision, c, obs); err != nil {
+			return err
+		}
+	}
+	for i := range updatedGroups {
+		if lg, _, ok := l.group(updatedGroups[i].ID, -1); ok {
+			lg.group = updatedGroups[i]
+		}
+	}
+	var touchedGroups []string
+	for i := range plans {
+		p := &plans[i]
+		inv, slot, ok := l.invocation(p.invID, p.invSlot)
+		if !ok {
+			continue
+		}
+		oldStatus := inv.Status
+		*inv = upserts[i]
+		l.readyNodes -= b2i(oldStatus == InvocationReady)
+		l.waitingInvocations -= b2i(oldStatus == InvocationWaiting)
+		l.sleepingInvocations -= b2i(oldStatus == InvocationSleeping)
+		l.readyNodes += b2i(inv.Status == InvocationReady)
+		if inv.Status == InvocationReady {
+			l.nodeQueue.push(taskRef{id: inv.ID, slot: slot, isJoin: false})
+		}
+		if p.groupID != "" {
+			if lg, _, gOk := l.group(p.groupID, -1); gOk {
+				if !oldStatus.Resolved() && inv.Status.Resolved() {
+					lg.remaining--
+				}
+				if oldStatus != InvocationJoined && inv.Status == InvocationJoined {
+					lg.joinedCount++
+				}
+			}
+			if !slices.Contains(touchedGroups, p.groupID) {
+				touchedGroups = append(touchedGroups, p.groupID)
+			}
+		}
+	}
+	for _, groupID := range touchedGroups {
+		l.enqueueJoinIfReady(groupID)
+		if len(prepared) > 0 {
+			delete(prepared, groupID)
+		}
+	}
+	l.header.NextID = nextID
+	l.header.Revision++
+	l.header.Steps += uint64(len(plans))
+	l.header.ScheduleCursor = cursor
+	obs.ResolveSelected(ctx, model.OutcomeCommitted, l.header.Revision, nil)
+	return nil
+}
+
 func (r *Runner[S]) submit(ctx context.Context, l *live[S], c Change[S], store Store[S], obs *observation.Session) error {
 	if err := ctx.Err(); err != nil {
 		obs.ResolveSelected(ctx, model.OutcomeDiscarded, 0, err)

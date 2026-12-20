@@ -16,6 +16,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 	var pool *workerPool[S]
 	var running map[runningKey]context.CancelFunc
 	runningNodes := uint64(0)
+	var pendingResults []workResult[S]
 	var prepared map[string]workerTask[S]
 	detached := false
 	defer func() {
@@ -32,6 +33,12 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 	}()
 	var budgetReason BudgetReason
 	drain := func() error {
+		for _, item := range pendingResults {
+			if l.valid(item.ref) {
+				l.enqueue(item.ref)
+			}
+		}
+		pendingResults = nil
 		for _, cancel := range running {
 			cancel()
 		}
@@ -115,7 +122,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 		var immediateResult workResult[S]
 		immediate := false
 		blocked := false
-		for len(running) < workerLimit {
+		for len(running) < workerLimit && len(pendingResults) == 0 {
 			if uint64(len(running)) >= math.MaxUint64-l.header.Revision && len(running) > 0 {
 				break
 			}
@@ -199,7 +206,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 
 			// When no other task is running and no concurrent task can be dispatched,
 			// execute directly on the driver to avoid worker pool channel and context overhead.
-			if opts.DrainTimeout <= 0 && len(running) == 0 && (workerLimit == 1 || (l.joinQueue.len() == 0 && (l.nodeQueue.len() == 0 || (!ref.isJoin && used+1 >= opts.MaxSteps)))) {
+			if opts.DrainTimeout <= 0 && len(running) == 0 && len(pendingResults) == 0 && (workerLimit == 1 || (l.joinQueue.len() == 0 && (l.nodeQueue.len() == 0 || (!ref.isJoin && used+1 >= opts.MaxSteps)))) {
 				task.call.Step = l.header.Steps
 				task.revision = l.header.Revision
 				if ref.isJoin && prepared != nil {
@@ -248,7 +255,7 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 			}
 			pool.dispatch(task, len(running))
 		}
-		if len(running) == 0 && !blocked && !immediate {
+		if len(running) == 0 && len(pendingResults) == 0 && !blocked && !immediate {
 			if l.hasReadyNode() && (l.header.Steps == math.MaxUint64 || l.header.Revision == math.MaxUint64) {
 				return finish(StatusFailed, ErrExecutionLimit)
 			}
@@ -287,6 +294,13 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 		var out workResult[S]
 		if immediate {
 			out = immediateResult
+		} else if len(pendingResults) > 0 {
+			out = pendingResults[0]
+			pendingResults[0] = workResult[S]{}
+			pendingResults = pendingResults[1:]
+			if len(pendingResults) == 0 {
+				pendingResults = nil
+			}
 		} else {
 			var results <-chan workResult[S]
 			if pool != nil {
@@ -316,6 +330,67 @@ func (r *Runner[S]) driveLive(ctx context.Context, l *live[S], opts Options, obs
 		if !l.valid(out.ref) {
 			obs.DiscardCallback(ctx, callID)
 			continue
+		}
+		if opts.MaxCommitBatch > 1 && pool != nil && l.header.Revision < math.MaxUint64 {
+			if firstPlan, ok := r.planFastBatch(l, out); ok {
+				plans := make([]batchPlan[S], 1, opts.MaxCommitBatch)
+				plans[0] = firstPlan
+				neededIDs := uint64(0)
+				if firstPlan.needsCallID {
+					neededIDs = 1
+				}
+				seenInv := map[string]struct{}{firstPlan.invID: {}}
+			drainBatch:
+				for len(plans) < opts.MaxCommitBatch {
+					select {
+					case next := <-pool.results:
+						running[next.ref.key()]()
+						delete(running, next.ref.key())
+						if !next.ref.isJoin {
+							runningNodes--
+						}
+						if !l.valid(next.ref) {
+							obs.DiscardCallback(ctx, next.callID)
+							continue
+						}
+						if _, dup := seenInv[next.ref.id]; !next.ref.isJoin && dup {
+							pendingResults = append(pendingResults, next)
+							continue
+						}
+						plan, batchable := r.planFastBatch(l, next)
+						if !batchable {
+							pendingResults = append(pendingResults, next)
+							continue
+						}
+						extraID := uint64(0)
+						if plan.needsCallID {
+							extraID = 1
+						}
+						if uint64(len(plans)+1) > math.MaxUint64-l.header.Steps || neededIDs+extraID > math.MaxUint64-l.header.NextID {
+							pendingResults = append(pendingResults, next)
+							break drainBatch
+						}
+						seenInv[plan.invID] = struct{}{}
+						neededIDs += extraID
+						plans = append(plans, plan)
+					default:
+						break drainBatch
+					}
+				}
+				if len(plans) > 1 {
+					for i := range plans {
+						obs.SelectCallback(plans[i].callID)
+					}
+					if err := r.commitFastBatch(ctx, l, plans, cursor, store, obs, prepared); err != nil {
+						for i := range plans {
+							l.enqueue(plans[i].ref)
+						}
+						return finish(errorStatus(err), err)
+					}
+					reconcileTasks(l, prepared, running)
+					continue
+				}
+			}
 		}
 		obs.SelectCallback(callID)
 		if isCallbackInterruption(out.err) {

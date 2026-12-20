@@ -80,6 +80,27 @@ func (span Span) End(ctx context.Context, result model.Event) {
 	span.session.deliver(ctx, event)
 }
 
+// Emit delivers a transient progress event from a running callback without
+// touching the pending callback resolution ledger.
+func (s *Session) Emit(ctx context.Context, call model.CallInfo, kind string, payload any) {
+	if s == nil {
+		return
+	}
+	s.deliver(ctx, model.Event{
+		OperationID:   s.id,
+		DefinitionID:  s.definitionID,
+		RunID:         s.runID,
+		Operation:     model.OperationEmit,
+		Phase:         model.PhaseFinished,
+		Time:          time.Now(),
+		InvocationID:  call.InvocationID,
+		CallID:        call.CallID,
+		Node:          call.Node,
+		StreamKind:    kind,
+		StreamPayload: payload,
+	})
+}
+
 func (s *Session) deliver(ctx context.Context, event model.Event) {
 	defer func() { _ = recover() }()
 	s.observer.Observe(ctx, event)

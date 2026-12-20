@@ -18,6 +18,7 @@ const (
 	OperationJoin    EventOperation = "join"
 	OperationDecode  EventOperation = "decode"
 	OperationApply   EventOperation = "apply"
+	OperationEmit    EventOperation = "emit"
 	OperationCreate  EventOperation = "create"
 	OperationLoad    EventOperation = "load"
 	OperationCommit  EventOperation = "commit"
@@ -76,7 +77,11 @@ type Event struct {
 	Status Status
 	// Action is the node's returned decision, before transition validation.
 	Action Action
-	Err    error
+	// StreamKind and StreamPayload carry transient progress emitted via
+	// CallInfo.Emit. They are never persisted.
+	StreamKind    string
+	StreamPayload any
+	Err           error
 }
 
 // Observer receives events synchronously, potentially from concurrent calls

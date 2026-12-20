@@ -121,6 +121,9 @@ func (r *Runner[S]) advanceLive(ctx context.Context, l *live[S], inputs []Resume
 			return r.resultFromLiveWithErr(l, StatusFailed, fmt.Errorf("clone waiting state: %w", err))
 		}
 		call := CallInfo{RunID: l.header.RunID, InvocationID: inv.ID, CallID: inv.CallID, Node: inv.Node, Step: l.header.Steps, BranchIndex: inv.BranchIndex, Attempt: inv.Attempt + 1}
+		if obs != nil {
+			model.AttachEmitter(&call, obs)
+		}
 		transition, err := r.limitedApply(ctx, opts.Limiter, obs, l.header.Revision, call, inv, state, input.value)
 		if cancelled := ctx.Err(); cancelled != nil {
 			return r.resultFromLiveWithErr(l, StatusCancelled, cancelled)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/afterlune/luneGraph/internal/model"
 	"github.com/afterlune/luneGraph/internal/observation"
 )
 
@@ -67,6 +68,9 @@ func (r *Runner[S]) prepareTask(ctx context.Context, l *live[S], ref taskRef, ob
 		t.joinSpec = j.Spec
 		t.timeout = t.joinSpec.Timeout
 		t.call = CallInfo{RunID: l.header.RunID, InvocationID: parent.ID, CallID: g.CallID, Node: g.JoinNode, Step: l.header.Steps, BranchIndex: parent.BranchIndex, Attempt: g.Attempt + 1}
+		if obs != nil {
+			model.AttachEmitter(&t.call, obs)
+		}
 		if t.joinSpec.CanMerge != nil && lg.remaining > 0 {
 			canMergeBranches := make([]BranchResult[S], 0, len(g.Branches))
 			for branchIndex, branch := range g.Branches {
@@ -138,6 +142,9 @@ func (r *Runner[S]) prepareTask(ctx context.Context, l *live[S], ref taskRef, ob
 			t.timeout = t.node.Spec.Timeout
 		}
 		t.call = CallInfo{RunID: l.header.RunID, InvocationID: v.ID, CallID: v.CallID, Node: v.Node, Step: l.header.Steps, BranchIndex: v.BranchIndex, Attempt: v.Attempt + 1}
+		if obs != nil {
+			model.AttachEmitter(&t.call, obs)
+		}
 	}
 	return t, nil
 }

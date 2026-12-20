@@ -74,6 +74,7 @@ const (
 	OperationJoin    = model.OperationJoin
 	OperationDecode  = model.OperationDecode
 	OperationApply   = model.OperationApply
+	OperationEmit    = model.OperationEmit
 	OperationCreate  = model.OperationCreate
 	OperationLoad    = model.OperationLoad
 	OperationCommit  = model.OperationCommit

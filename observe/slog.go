@@ -66,6 +66,9 @@ func (o *slogObserver) Observe(ctx context.Context, event graph.Event) {
 	if event.Action != 0 {
 		attrs = append(attrs, slog.Int("action", int(event.Action)))
 	}
+	if event.StreamKind != "" {
+		attrs = append(attrs, slog.String("stream_kind", event.StreamKind))
+	}
 	if event.Err != nil {
 		attrs = append(attrs, slog.String("error", event.Err.Error()))
 	}

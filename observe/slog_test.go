@@ -91,3 +91,29 @@ func TestSlogResolvedOutcome(t *testing.T) {
 		t.Fatal("resolution has callback duration")
 	}
 }
+
+func TestSlogEmitLogsKindWithoutPayload(t *testing.T) {
+	var output bytes.Buffer
+	observer := observe.NewSlog(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	observer.Observe(context.Background(), graph.Event{
+		Operation:     graph.OperationEmit,
+		Phase:         graph.PhaseFinished,
+		RunID:         "run",
+		DefinitionID:  "def",
+		InvocationID:  "i1",
+		CallID:        "c2",
+		Node:          "worker",
+		StreamKind:    "token",
+		StreamPayload: "top-secret-payload",
+	})
+	var fields map[string]any
+	if err := json.Unmarshal(output.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["operation"] != "emit" || fields["stream_kind"] != "token" {
+		t.Fatalf("emit fields = %+v", fields)
+	}
+	if bytes.Contains(output.Bytes(), []byte("top-secret-payload")) {
+		t.Fatalf("emit leaked StreamPayload into log: %s", output.String())
+	}
+}

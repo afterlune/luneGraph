@@ -13,6 +13,10 @@ const Start = "start"
 // carries a stable callback ID across recovery replays.
 type NodeFunc[S any] func(context.Context, CallInfo, S) (Transition[S], error)
 
+type callbackEmitter interface {
+	Emit(ctx context.Context, call CallInfo, kind string, payload any)
+}
+
 // CallInfo identifies one logical user callback within a run. CallID is
 // persisted before the callback can start and remains stable if recovery
 // replays that callback. Use RunID and CallID as an application deduplication
@@ -32,6 +36,22 @@ type CallInfo struct {
 	BranchIndex int
 	// Attempt is the 1-based attempt number for this callback invocation.
 	Attempt int
+	emitter callbackEmitter
+}
+
+// Emit sends a non-persisted streaming progress event to the active Observer.
+// It is a zero-allocation no-op when no Observer is configured.
+func (c CallInfo) Emit(ctx context.Context, kind string, payload any) {
+	if c.emitter != nil {
+		c.emitter.Emit(ctx, c, kind, payload)
+	}
+}
+
+// AttachEmitter wires a callback emitter onto call.
+func AttachEmitter(call *CallInfo, e callbackEmitter) {
+	if call != nil && e != nil {
+		call.emitter = e
+	}
 }
 
 // RetryPolicy configures durable backoff retries for a node or join callback.

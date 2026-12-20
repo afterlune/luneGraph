@@ -265,6 +265,10 @@ type Options struct {
 	// execution. Zero leaves invocation creation unbounded; negative values are
 	// invalid.
 	MaxInvocations int
+	// MaxCommitBatch opportunistically coalesces up to this many already-ready
+	// fast-path worker completions into a single Store.Commit call. Zero or 1
+	// commits each completion individually; negative values are invalid.
+	MaxCommitBatch int
 	// DrainTimeout bounds how long a call waits for cancelled in-flight callbacks
 	// to return before detaching them and returning ErrDrainTimeout. Zero waits
 	// indefinitely for cooperative exit; negative values are invalid.
